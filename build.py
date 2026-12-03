@@ -22,7 +22,8 @@ POWER_OPTIONS = ("5w", "10w")
 STM32_SUBMODULES = ("cmsis-core", "cmsis-device-f4", "stm32f4xx-hal-driver", "tinyusb")
 BUILD_FEATURES = {
     "CONFIG_DSTAR": "y",
-    "CONFIG_M17": "n",
+    "CONFIG_M17": "y",
+    "CONFIG_M17_HIFI_DEC": "n",
     "CONFIG_MDC1200": "y",
     "CONFIG_SFR": "n",
     "CONFIG_USB_NETWORK": "n",
@@ -108,6 +109,8 @@ def main():
     notices = out / "third-party-notices"
     shutil.copytree(tree / "LICENSES", notices, dirs_exist_ok=True)
     shutil.copyfile(tree / "platform" / "stm32f4" / "THIRD_PARTY", notices / "STM32F4.txt")
+    for name in ("codec2", "mbe"):
+        shutil.copyfile(tree / "core" / name / "THIRD_PARTY", notices / f"{name}.txt")
     provenance = {"port": commit, "dm32-nxdn-p25": SOURCE_COMMIT, "radiofoundry": RFOUNDRY_COMMIT,
                   "arm_gcc": subprocess.check_output((compiler, "--version"), text=True).splitlines()[0],
                   "power": powers, "feature_overrides": BUILD_FEATURES, "radio_tested": False}

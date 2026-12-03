@@ -3,7 +3,7 @@
 
 # MD-UV390 firmware
 
-Port de DM32-nxdn-p25 para el **TYT MD-UV390 de 5 W** y el **MD-UV390 Plus de 10 W**. Parte del código de XE1POC y usa los controladores STM32F405, HR_C6000 y AT1846S de RadioFoundry. Conserva los avisos de autoría de los dos proyectos.
+Port de DM32-nxdn-p25 para el **TYT MD-UV390 de 5 W** y el **MD-UV390 Plus de 10 W**. Parte del código de XE1POC y usa los controladores STM32F405, HR_C6000 y AT1846S de RadioFoundry. Conserva los avisos de autoría de los dos proyectos e incorpora la corrección de sintonía del AT1846S de [RadioFoundry #1166](https://github.com/RadioFoundry/RadioFoundry/pull/1166).
 
 ## Imágenes
 
@@ -22,7 +22,7 @@ El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379d
 
 ## Estado
 
-Incluye FM, DMR, P25, NXDN y YSF. D-STAR se compila como experimental. El HR_C6000 aproxima en TX el pulso de D-STAR con su filtro de DMR. Los tiempos del códec y la interoperabilidad de D-STAR quedan pendientes de confirmar en el TYT. M17 queda pendiente de adaptar a la memoria del STM32. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
+Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
 
 La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
 

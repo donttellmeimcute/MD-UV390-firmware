@@ -1,0 +1,89 @@
+diff --git a/boards/mduv380/board.mk b/boards/mduv380/board.mk
+index 4daeec5..33bd229 100644
+--- a/boards/mduv380/board.mk
++++ b/boards/mduv380/board.mk
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
++# Copyright (c) 2026 lyra XE1POC (changes)
+ # TYT MD-UV380 / MD-UV390 / Retevis RT3S (with or without GPS), and the MD-UV390 Plus 10 W: STM32F405VG + HR_C6000 + one
+ # AT1846S for both bands, the UV380 board family (boards/uv380_family has the code; this directory the radio's own data;
+ # docs/spec/hardware-mduv380.md). The Plus 10 W swaps two pins and has its own power tables: a build option, POWER=5w
+@@ -24,3 +25,7 @@ BOARD_HAL_MODULES := hal_i2c
+ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=10240u -DGFX_MAX_ROWS=128u -DUVF_LCD_HIDDEN_ROWS=0
+ # The TYT images start the HSE as a crystal (hardware-mduv380.md 2); the bypass mode stays the fallback
+ MCU_DEFS   += -DUVF_HSE_XTAL_FIRST=1
++# The STM32 runs the fixed-point Codec 2 profile without borrowing a vocoder overlay.
++ifeq ($(CONFIG_M17_HIFI_DEC),n)
++MCU_DEFS   += -DM17_VOICE_ARENA=8192 -DM17_FIXED_CODEC_DIRECT=1
++endif
+diff --git a/core/m17/m17_voice.c b/core/m17/m17_voice.c
+--- a/core/m17/m17_voice.c
++++ b/core/m17/m17_voice.c
+@@ -10,6 +10,15 @@
+ #include <string.h>
+ 
+ #include "codec2/codec2.h"
++#if defined(M17_FIXED_CODEC_DIRECT) && !CONFIG_M17_HIFI_DEC
++#include "codec2/codec2_fixed_3200.h"
++// This build has only the fixed 3200 mode. Direct calls bound the Cortex-M4 audio task's stack.
++#define m17_decode codec2_fixed_3200_decode
++#define m17_encode codec2_fixed_3200_encode
++#else
++#define m17_decode codec2_decode
++#define m17_encode codec2_encode
++#endif
+ 
+ #if (M17_VOICE_QUEUE & (M17_VOICE_QUEUE - 1)) != 0 || (M17_VOICE_TX_QUEUE & (M17_VOICE_TX_QUEUE - 1)) != 0
+ #error "the M17 voice queues must be powers of two"
+@@ -230,7 +239,7 @@
+ 		return;
+ 	}
+ 	uint32_t t0 = clock_us();
+-	codec2_decode(c, spk, rxq[t & (M17_VOICE_QUEUE - 1)]);
++	m17_decode(c, spk, rxq[t & (M17_VOICE_QUEUE - 1)]);
+ 	STORE(rx_tail, (uint8_t)(t + 1));
+ 	if (!on_time(&stats.dec_us, &stats.dec_us_max, t0)) {
+ 		STORE(rx_slow, true);
+@@ -252,7 +261,7 @@
+ 		scaled[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+ 	}
+ 	uint32_t t0 = clock_us();
+-	codec2_encode(c, cb_pair + cb_half * M17_C2_BYTES, scaled);
++	m17_encode(c, cb_pair + cb_half * M17_C2_BYTES, scaled);
+ 	stats.tx_encoded++;
+ 	if (!on_time(&stats.enc_us, &stats.enc_us_max, t0)) {
+ 		STORE(tx_slow, true);
+diff --git a/core/codec2/codec2.c b/core/codec2/codec2.c
+--- a/core/codec2/codec2.c
++++ b/core/codec2/codec2.c
+@@ -1895,6 +1895,7 @@
+   c2->softdec = softdec;
+ }
+ 
++#ifndef __EMBEDDED__
+ void codec2_open_mlfeat(struct CODEC2 *codec2_state, char *feat_fn,
+                         char *model_fn) {
+   if ((codec2_state->fmlfeat = fopen(feat_fn, "wb")) == NULL) {
+@@ -1911,7 +1912,6 @@
+   }
+ }
+ 
+-#ifndef __EMBEDDED__
+ void codec2_load_codebook(struct CODEC2 *codec2_state, int num,
+                           char *filename) {
+   FILE *f;
+diff --git a/tools/stack_check_edges.txt b/tools/stack_check_edges.txt
+--- a/tools/stack_check_edges.txt
++++ b/tools/stack_check_edges.txt
+@@ -21,8 +21,8 @@
+ # measured (docs/spec/codec-md380.md), plus the veneer's 20 bytes of registers, up to 8 stack arguments
+ # and 4 for alignment (platform/stm32f4/codec_call.c, assembly)
+ lib stm32_codec_call 4104
+-# The STM32 audio callback can run the derivative's D-STAR software codec.
+-file platform/stm32f4/hrc/i2s_pcm.c core/dstar/radio_dstar.c:pcm
++# The STM32 audio callback also runs the derivative's D-STAR and M17 software codecs.
++file platform/stm32f4/hrc/i2s_pcm.c core/dstar/radio_dstar.c:pcm m17VoiceAudioBlock
+ # HR_C7000: the same codec library on C-SKY, called by address (platform/hrc7000/vocoder.c). Not measured on this core:
+ # the STM32 figure, rounded up
+ extern hrc_codec 4096
