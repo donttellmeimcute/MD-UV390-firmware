@@ -18,13 +18,17 @@ Confirma la potencia con la etiqueta del radio o su caja. El selector de banda d
 
 Instala Git, Python 3, GNU Make y Arm GNU Toolchain 14.3.Rel1. Desde la raíz ejecuta `python3 build.py` para compilar las dos imágenes o `python3 build.py --power 10w` para compilar solo una. `--cross` permite indicar la ruta al prefijo `arm-none-eabi-`.
 
-El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379db373ddcb5a7e7f4395e67c`, conserva su revisión de RadioFoundry y aplica los cambios de este repositorio. `dist/` contiene los binarios, manifiestos, sumas SHA-256, procedencia y avisos de licencia. GitHub Actions publica el mismo paquete como artefacto en el repositorio privado.
+El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379db373ddcb5a7e7f4395e67c`, conserva su revisión de RadioFoundry y aplica los cambios de este repositorio. `dist/` contiene los binarios, manifiestos, sumas SHA-256, procedencia y avisos de licencia. GitHub Actions publica las imágenes como artefactos de compilación. Ambas variantes se identifican como **Experimentales** en el flasher.
 
 ## Estado
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
 
 La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
+
+## Licencias
+
+El port se distribuye bajo [GPL-3.0-or-later](LICENSE). Los parches procedentes de RadioFoundry conservan su [licencia MIT](LICENSE-RadioFoundry.txt) y avisos de autoría.
 
 ## Primera instalación de prueba
 
