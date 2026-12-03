@@ -4,10 +4,24 @@ name: TYT MD-UV390 firmware
 on:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/tyt-uv390.yml'
+      - 'build.py'
+      - 'patches/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/tyt-uv390.yml'
+      - 'build.py'
+      - 'patches/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   firmware:
@@ -35,3 +49,38 @@ jobs:
           name: md-uv390-5w-and-10w
           path: dist/
           if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: firmware
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: md-uv390-5w-and-10w
+          path: dist
+      - name: Publish both power variants
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="uv390-${GITHUB_SHA:0:8}"
+          if gh release view "$tag" >/dev/null; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          cd dist
+          sha256sum --check SHA256SUMS
+          package="TYT-MD-UV390-5W-and-10W-$tag.zip"
+          python3 -m zipfile -c "../$package" *
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+            --title "TYT MD-UV390 5 W y MD-UV390 Plus 10 W · Experimental" \
+            --notes-file - "../$package" SHA256SUMS provenance.json rfoundry-*.bin rfoundry-*.json <<'NOTES'
+          Compilación experimental de lyra XE1POC para el TYT MD-UV390, basada en RadioFoundry. Selecciona el binario de tu potencia. El nombre con `-10w-` corresponde al Plus de 10 W. El ZIP contiene las dos imágenes, sus manifiestos y licencias.
+
+          Las imágenes se distribuyen sin AMBE. Respalda el codeplug y conserva el firmware de fábrica de la variante exacta. Pendientes las pruebas de encendido, audio y RF en radios físicos. [Flasher web](https://donttellmeimcute.github.io/dm32-web-cps-flasher/flash/) · [Guía del port](https://github.com/donttellmeimcute/MD-UV390-firmware).
+          NOTES
