@@ -1,0 +1,205 @@
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -4529,7 +4529,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_TALK_PERMIT_SOUND"
+-msgid "Talk permit sound"
++msgid "Talk permit"
+ msgstr "Sonido de permiso"
+ 
+ #: core/ui/ui_menus.c
+@@ -4624,7 +4624,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_HOME_COMPACT_DUAL"
+-msgid "Hide second watch pane"
++msgid "Hide second pane"
+ msgstr "Ocultar segundo canal"
+ 
+ #: core/ui/ui_menus.c
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -4529,7 +4529,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_TALK_PERMIT_SOUND"
+-msgid "Talk permit sound"
++msgid "Talk permit"
+ msgstr "Son accès TX"
+ 
+ #: core/ui/ui_menus.c
+@@ -4624,7 +4624,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_HOME_COMPACT_DUAL"
+-msgid "Hide second watch pane"
++msgid "Hide second pane"
+ msgstr "Masquer le second canal"
+ 
+ #: core/ui/ui_menus.c
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -4529,7 +4529,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_TALK_PERMIT_SOUND"
+-msgid "Talk permit sound"
++msgid "Talk permit"
+ msgstr "Suono via libera"
+ 
+ #: core/ui/ui_menus.c
+@@ -4624,7 +4624,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_HOME_COMPACT_DUAL"
+-msgid "Hide second watch pane"
++msgid "Hide second pane"
+ msgstr "Nascondi il secondo canale"
+ 
+ #: core/ui/ui_menus.c
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -4531,7 +4531,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_TALK_PERMIT_SOUND"
+-msgid "Talk permit sound"
++msgid "Talk permit"
+ msgstr "发射许可提示音"
+ 
+ #: core/ui/ui_menus.c
+@@ -4626,7 +4626,7 @@
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_HOME_COMPACT_DUAL"
+-msgid "Hide second watch pane"
++msgid "Hide second pane"
+ msgstr "只显示当前信道"
+ 
+ #: core/ui/ui_menus.c
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8793,7 +8793,7 @@
+ #if CONFIG_VIBRATE
+ 	TOGGLE(TRN(SET_LABEL_VIBRATE, "Vibrate"), "vibration motor silent", UI_SET_VIBRATE),
+ #endif
+-	LIST(TRN(SET_LABEL_TALK_PERMIT_SOUND, "Talk permit sound"), "FM analog chirp", UI_SET_PERMIT_STYLE, v_permit, n_permit),
++	LIST(TRN(SET_LABEL_TALK_PERMIT_SOUND, "Talk permit"), "FM analog chirp", UI_SET_PERMIT_STYLE, v_permit, n_permit),
+ #if CONFIG_MDC1200
+ 	LIST(TRN(SET_LABEL_ROGER_BEEP, "FM roger beep"), "transmit end tone MDC Motorola",
+ 	     UI_SET_ROGER_BEEP, v_fm_roger, n_fm_roger),
+@@ -8847,7 +8847,7 @@
+ 	LIST(TRN(SET_LABEL_HOME_TEXT_COLOR, "Home text color"), "home foreground", UI_SET_HOME_TEXT_COLOR, v_accent, n_accent),
+ #endif
+ #if CONFIG_DUAL_WATCH
+-	TOGGLE(TRN(SET_LABEL_HOME_COMPACT_DUAL, "Hide second watch pane"), "compact display dual watch", UI_SET_HOME_COMPACT_DUAL),
++	TOGGLE(TRN(SET_LABEL_HOME_COMPACT_DUAL, "Hide second pane"), "compact display dual watch", UI_SET_HOME_COMPACT_DUAL),
+ #endif
+ #if CONFIG_SCAN
+ 	TOGGLE(TRN(SET_LABEL_SCAN_CHANNEL_NUMBER, "Scan channel number"), "hide prefix zone scan name",
+diff --git a/core/ui/ui_rssi.c b/core/ui/ui_rssi.c
+--- a/core/ui/ui_rssi.c
++++ b/core/ui/ui_rssi.c
+@@ -131,16 +131,20 @@
+ 	int lo, hi;
+ 	scale_range(visible, &lo, &hi);
+ 	int left = gfx_text_width(tick, "-160") + 3, right = w - 1;
+-	int top = y + font->h + 4, bottom = ui_layout.hint_y - tick->h - 3;
++	int label_half = tick->h / 2;
++	int top = y + font->h + (label_half < 4 ? 4 : label_half);
++	int bottom = ui_layout.hint_y - tick->h - 3;
+ 	if (bottom > top && right > left) {
+ 		int mid = (top + bottom) / 2;
+ 		gfx_hline(left, top, right - left + 1, ui_col.line);
+ 		gfx_hline(left, mid, right - left + 1, ui_col.line);
+ 		gfx_hline(left, bottom, right - left + 1, ui_col.line);
+ 		gfx_vline(left, top, bottom - top + 1, ui_col.line);
+-		draw_value(tick, 0, top, hi, ui_col.dim);
+-		draw_value(tick, 0, mid - tick->h / 2, (lo + hi) / 2, ui_col.dim);
+-		draw_value(tick, 0, bottom - tick->h, lo, ui_col.dim);
++		if (bottom - top >= tick->h)
++			draw_value(tick, 0, top - label_half, hi, ui_col.dim);
++		if (mid - top >= tick->h && bottom - mid >= tick->h)
++			draw_value(tick, 0, mid - label_half, (lo + hi) / 2, ui_col.dim);
++		draw_value(tick, 0, bottom - label_half, lo, ui_col.dim);
+ 
+ 		int last_x = -1, last_y = 0;
+ 		for (unsigned age = visible; age-- > 0;) {
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -2647,13 +2647,26 @@
+ 		sb_init(&b, right, sizeof right);
+ 		sb_str(&b, r->group ? "TG " : "PC ");
+ 		sb_u32(&b, r->dst, 1);
++		char *age = b.p;
+ 		sb_chr(&b, ' ');
+ 		sb_age(&b, s->now_ms - r->ms);
+-		gfx_text_fit(f, right, w - 7 * f->w, fit, sizeof fit);
+-		int rw = gfx_text_width(f, fit);
+-		gfx_text(f, w - rw, y, fit, ui_col.dim);
+-		gfx_text_fit(f, who, w - rw - f->w, fit, sizeof fit);
+-		gfx_text(f, 0, y, fit, ui_col.fg);
++		const font_t *row = f;
++		if (gfx_text_width(f, who) + gfx_text_width(f, right) + f->w > w)
++			row = ui_layout.tiny;
++		int text_y = y + (f->h - row->h) / 2;
++		int room = w - gfx_text_width(row, who) - row->w;
++		bool more;
++		gfx_text_alt(right, 0, fit, sizeof fit, &more);
++		if (more && gfx_text_width(row, fit) > room)
++			gfx_text_alt(right, 1, fit, sizeof fit, &more);
++		if (gfx_text_width(row, fit) > room) {
++			*age = 0;	// Keep the destination and caller before the age.
++			str_copy(fit, sizeof fit, right);
++		}
++		int rw = gfx_text_width(row, fit);
++		gfx_text(row, w - rw, text_y, fit, ui_col.dim);
++		gfx_text_fit(row, who, w - rw - row->w, fit, sizeof fit);
++		gfx_text(row, 0, text_y, fit, ui_col.fg);
+ 		y += f->h + 2;
+ 	}
+ 	return y;
+@@ -5480,15 +5493,17 @@
+ 	int w = gfx_width();
+ 	char buf[32];
+ 	sbuf_t b;
+-	gfx_clear(gfx_bpp() == 1 ? ui_col.bg : ui_col.tx);
++	bool mono = gfx_bpp() == 1;
++	color_t fg = !mono && ui_col.tx == ui_col.fg ? ui_col.bg : ui_col.fg;
++	gfx_clear(mono ? ui_col.bg : ui_col.tx);
+ 	int y = ui_draw_top(v, s, TR(TITLE_EMERGENCY, "Emergency"), NULL) + 2;
+ 	const char *word = TR(EMERG_STATE_EMERGENCY, "EMERGENCY");
+ 	const font_t *big = gfx_text_width(L->large, word) <= w ? L->large : L->medium;
+-	if (gfx_bpp() == 1) {
++	if (mono) {
+ 		gfx_fill(0, y, w, big->h, ui_col.fg);
+ 		gfx_text(big, (w - gfx_text_width(big, word)) / 2, y, word, ui_col.bg);
+ 	} else {
+-		gfx_text(big, (w - gfx_text_width(big, word)) / 2, y, word, ui_col.fg);
++		gfx_text(big, (w - gfx_text_width(big, word)) / 2, y, word, fg);
+ 	}
+ 	y += big->h + 2;
+ 	sb_init(&b, buf, sizeof buf);
+@@ -5498,13 +5513,13 @@
+ 		sb_u32(&b, id, 1);
+ 	char fit[40];
+ 	gfx_text_fit(L->medium, buf, w, fit, sizeof fit);
+-	gfx_text(L->medium, (w - gfx_text_width(L->medium, fit)) / 2, y, fit, ui_col.fg);
++	gfx_text(L->medium, (w - gfx_text_width(L->medium, fit)) / 2, y, fit, fg);
+ 	y += L->medium->h;
+ 	if (name != NULL && name[0] && y + L->small->h <= L->hint_y) {
+ 		sb_init(&b, buf, sizeof buf);
+ 		sb_str(&b, "ID ");
+ 		sb_u32(&b, id, 1);
+-		gfx_text(L->small, (w - gfx_text_width(L->small, buf)) / 2, y, buf, ui_col.fg);
++		gfx_text(L->small, (w - gfx_text_width(L->small, buf)) / 2, y, buf, fg);
+ 	}
+ 	ui_draw_hint(s->toast != NULL ? s->toast : TR(EMERG_HINT, "OK acknowledge  Back hide"), s->toast != NULL);
+ }

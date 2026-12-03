@@ -1,0 +1,93 @@
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -304,27 +304,27 @@
+ 	./dmrPrivacyTest
+ 	./lrrpTest
+ 	./airQueueTest
+-	./fecTest | tail -1
++	./fecTest
+ 	./airFramerTest
+ 	./p25Test
+ 	./fxpTest
+-	./mbeTest | tail -1
+-	./imbeEncTest | tail -1
+-	./airSoftmodemTest | tail -1
++	./mbeTest
++	./imbeEncTest
++	./airSoftmodemTest
+ 	./p25EngineTest
+ 	./p25EngineTestAes
+-	./nxdnTest | tail -1
+-	./nxdnTrunkTest | tail -1
+-	./nxdnEngineTest | tail -1
+-	./nxdnEngineTestAes | tail -1
++	./nxdnTest
++	./nxdnTrunkTest
++	./nxdnEngineTest
++	./nxdnEngineTestAes
+ 	./nxdnScrambleTest
+ 	./nxdnEngineTestScramble
+-	./ysfTest | tail -1
+-	./ysfEngineTest | tail -1
+-	./m17Test | tail -1
+-	./m17VoiceTest | tail -1
+-	./m17VoiceTestUp | tail -1
+-	./codec2HifiDecTest | tail -1
++	./ysfTest
++	./ysfEngineTest
++	./m17Test
++	./m17VoiceTest
++	./m17VoiceTestUp
++	./codec2HifiDecTest
+ 	./p25TrunkTest
+ 	./p25VoiceTest
+ 	./digitalRxAgcTest
+diff --git a/tests/host/airSoftmodemTest.c b/tests/host/airSoftmodemTest.c
+--- a/tests/host/airSoftmodemTest.c
++++ b/tests/host/airSoftmodemTest.c
+@@ -728,6 +728,8 @@
+ 	memcpy(cfg.up, "UP        ", 10);
+ 	memcpy(cfg.rem1, "REM1      ", 10);
+ 	memcpy(cfg.rem2, "REM2      ", 10);
++	memcpy(cfg.rem3, "REM3      ", 10);
++	memcpy(cfg.rem4, "REM4      ", 10);
+ 	cfg.cycles = 1;
+ 	cfg.data = ysf_tx_data_cb;
+ 	cfg.voice = ysf_tx_voice_cb;
+@@ -803,7 +805,7 @@
+ 				else if (cc == 1)
+ 					CHECK(!memcmp(f->dch, "DOWN      UP        ", 20), "%s: fn1 csd2", t[i].what);
+ 				else if (cc == 2)
+-					CHECK(!memcmp(f->dch, "REM1      REM2      ", 20), "%s: fn2 csd3", t[i].what);
++					CHECK(!memcmp(f->dch, "REM1 REM2 REM3 REM4 ", 20), "%s: fn2 csd3", t[i].what);
+ 				else
+ 					CHECK(f->dch[0] == 0x40 + cc - 3, "%s: fn%u data", t[i].what, cc);
+ 				for (unsigned b = 0; b < YSF_BLOCKS; b++)
+diff --git a/tests/host/beepReel.c b/tests/host/beepReel.c
+--- a/tests/host/beepReel.c
++++ b/tests/host/beepReel.c
+@@ -91,7 +91,7 @@
+ 	{ NULL, "timeout", "TX_DENY", false, false, 800 },
+ 	{ NULL, "pttup", NULL, false, true, 300 },
+ 	{ "Reply, permit before keying (radios with CAP_BEEP_NOT_ON_AIR)", "pttdown", "TX_PERMIT_SHORT", false, false, 600 },
+-	{ NULL, "pttup", NULL, false, true, 300 },
++	{ "DMR: local roger tone after releasing PTT", "pttup", "DMR_ROGER", false, false, 300 },
+ 	{ "Text message", "msg:9991234,Net_starts_in_5_min", NULL, false, false, 0 },
+ 	{ NULL, "back", NULL, false, false, 0 },
+ 	{ "DMR call alert", "alert:9991234", NULL, false, false, 0 },
+@@ -103,10 +103,10 @@
+ 	{ NULL, "fmrx", "SCAN_HOLD", false, false, 0 },
+ 	{ NULL, "fmrxend", NULL, false, true, 0 },
+ 	{ NULL, "back", NULL, false, false, 0 },
+-	{ "PTT while locked", "pttlocked:off", NULL, false, true, 0 },
+-	{ NULL, "long:quick", NULL, false, false, 0 },
+-	{ NULL, "ptt:500", NULL, false, false, 0 },
+-	{ NULL, "long:quick", NULL, false, false, 0 },
++	{ "PTT while locked", "long:back pttlocked:off", NULL, false, true, 0 },
++	{ NULL, "lockkey expect:locked=1", NULL, false, false, 0 },
++	{ NULL, "ptt:500 expect:pttblock=1", NULL, false, false, 0 },
++	{ NULL, "lockkey expect:locked=0", NULL, false, false, 0 },
+ 	{ "Back on the trunked system after its fallback channel", NULL, "SYSTEM_BACK", false, false, 0 },
+ 	{ "Emergency heard", "emergency:3105678", "EMERGENCY", false, false, 0 },
+ 	{ NULL, "back", NULL, false, false, 500 },

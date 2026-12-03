@@ -1,0 +1,447 @@
+diff --git a/boards/mduv380/board.mk b/boards/mduv380/board.mk
+--- a/boards/mduv380/board.mk
++++ b/boards/mduv380/board.mk
+@@ -25,6 +25,9 @@
+ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=10240u -DGFX_MAX_ROWS=128u -DUVF_LCD_HIDDEN_ROWS=0
+ # The TYT images start the HSE as a crystal (hardware-mduv380.md 2); the bypass mode stays the fallback
+ MCU_DEFS   += -DUVF_HSE_XTAL_FIRST=1
++# The HR_C6000's FM copy mutes I2S playback. Use the prompt input for decoded audio in that mode.
++MDUV380_PROMPT_PCM ?= 1
++MCU_DEFS   += -DHRC6000_AIR_PROMPT_PCM=$(MDUV380_PROMPT_PCM)
+ # The STM32 runs the fixed-point Codec 2 profile without borrowing a vocoder overlay.
+ ifeq ($(CONFIG_M17_HIFI_DEC),n)
+ MCU_DEFS   += -DM17_VOICE_ARENA=8192 -DM17_FIXED_CODEC_DIRECT=1
+diff --git a/boards/uv380_family/audio_uvf.c b/boards/uv380_family/audio_uvf.c
+--- a/boards/uv380_family/audio_uvf.c
++++ b/boards/uv380_family/audio_uvf.c
+@@ -12,6 +12,9 @@
+ #include "FreeRTOS.h"
+ #include "task.h"
+ #include "hrc/i2s_pcm.h"
++#if CONFIG_AIR && HRC6000_AIR_PROMPT_PCM
++#include "hrc/dmr_glue.h"
++#endif
+ 
+ #include <string.h>
+ #if CONFIG_AUDIO_PROBE
+@@ -33,6 +36,10 @@
+ // Clock idle high (spec 4.4)
+ static const stm32_i2s_pcm_cfg_t i2s_cfg = {
+ 	.ckpol = true,
++#if CONFIG_AIR && HRC6000_AIR_PROMPT_PCM
++	.speaker_block = stm32_hrc_air_prompt_block,
++	.speaker_poll = stm32_hrc_air_prompt_poll,
++#endif
+ #if CONFIG_AUDIO_PROBE
+ 	.raw_block = probe_copy,
+ #endif
+diff --git a/boards/uv380_family/radio_uvf.c b/boards/uv380_family/radio_uvf.c
+--- a/boards/uv380_family/radio_uvf.c
++++ b/boards/uv380_family/radio_uvf.c
+@@ -717,6 +717,9 @@
+ 	// The FM feed-through also gates the FM audio on the I2S stream that APRS receive reads (hardware-dm1701.md
+ 	// 21.3.1), so it follows the core's request, not the knob: at volume zero only the amp is off
+ 	count(hrc6000_fm_audio(&r.modem, fm));	// FM feed-through only for FM; PCM comes from the codec DAC
++#if CONFIG_AIR && HRC6000_AIR_PROMPT_PCM
++	stm32_hrc_air_prompt_enable(on && pcm);
++#endif
+ 	if (on) {
+ 		if (pcm) {
+ 			pcm_codec_on();
+diff --git a/docs/spec/modem-hrc6000.md b/docs/spec/modem-hrc6000.md
+--- a/docs/spec/modem-hrc6000.md
++++ b/docs/spec/modem-hrc6000.md
+@@ -981,8 +981,14 @@
+ - `rx_load` counts the soft modem's time for a session that receives this way and reports false for one the
+   correlator serves.
+ 
+-The codec's PCM stream to the MCU runs on in this set-up (a beep's blocks come at the same rate as in DMR), and decoded
+-voice goes to the codec's DAC as in DMR. Checked on air: NXDN calls at 4800 and 9600 bit/s from a bench transmitter,
++The codec's PCM stream to the MCU runs on in this set-up (a beep's blocks come at the same rate as in DMR).
++Decoded PCM reaching the I2S driver does not establish that the codec plays it on the line out in FM mode (section 8).
++Boards using prompt playback send decoded PCM to the speaker-only FIFO (register reference, section 7.7) during an
++FM-copy air session. The FM feed-through stays off. The FIFO path closes before transmit, retuning, or leaving the
++session. The chip simulator checks the FIFO writes and state transitions. Playback from the physical speaker while
++the FM copy is active still needs a radio test.
++
++Checked on air: NXDN calls at 4800 and 9600 bit/s from a bench transmitter,
+ every frame decoded and every voice frame of a speech recording decoded by the vocoder, none counted bad
+ (`test_nxdn_rx_from_bench`, `test_nxdn_rx_speech`); a DMR call received right after sessions of both kinds. Not
+ checked: the level at the speaker by ear or by measurement (decoded voice is judged by its PCM peak), the
+diff --git a/drivers/modem/hrc_common/hrc6000_air.c b/drivers/modem/hrc_common/hrc6000_air.c
+--- a/drivers/modem/hrc_common/hrc6000_air.c
++++ b/drivers/modem/hrc_common/hrc6000_air.c
+@@ -318,6 +318,74 @@
+ 
+ // --- The FM copy (10.6) ---
+ 
++#if HRC6000_AIR_PROMPT_PCM
++#define R_PROMPT_PATH	0x06
++#define PROMPT_ENABLE	0x02u
++#define R_PROMPT_STATUS	0x88
++#define PROMPT_FULL	0x01u
++#define PROMPT_SAMPLES	32u
++
++_Static_assert(HRC6000_PROMPT_QUEUE == UINT8_MAX + 1u, "the prompt indexes wrap at the queue size");
++
++// Only decoded PCM enters the prompt FIFO. Keep the receiver's FM feed-through muted.
++void hrc6000_air_prompt_block(hrc6000_air_t *a, const int16_t pcm[AUDIO_BLOCK_SAMPLES])
++{
++	lock(a);
++	hrc6000_air_prompt_t *q = a->prompt;
++	if (q != NULL && a->open && a->copy && a->tx == HRC6000_AIR_RX) {
++		uint8_t queued = (uint8_t)(q->head - q->tail);
++		if (queued <= UINT8_MAX - AUDIO_BLOCK_SAMPLES) {
++			for (uint16_t i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
++				q->pcm[q->head++] = pcm[i];
++			}
++		}
++	}
++	unlock(a);
++}
++
++// The audio task polls each millisecond while samples wait. The FIFO accepts 32 samples per write.
++bool hrc6000_air_prompt_poll(hrc6000_air_t *a)
++{
++	lock(a);
++	hrc6000_air_prompt_t *q = a->prompt;
++	bool pending = q != NULL && q->tail != q->head && a->open && a->copy && a->tx == HRC6000_AIR_RX;
++	if (pending && !q->playing) {
++		q->playing = hrc_read(a->dev, HRC_PAGE_SYS, R_PROMPT_PATH, &q->saved_path)
++			&& w(a, R_PROMPT_PATH, (uint8_t)(q->saved_path | PROMPT_ENABLE));
++	}
++	uint8_t status;
++	if (pending && q->playing && hrc_read(a->dev, HRC_PAGE_SYS, R_PROMPT_STATUS, &status)
++	    && (status & PROMPT_FULL) == 0) {
++		uint8_t data[2 * PROMPT_SAMPLES];
++		for (uint8_t i = 0; i < PROMPT_SAMPLES; i++) {
++			uint16_t sample = (uint16_t)q->pcm[(uint8_t)(q->tail + i)];
++			data[2 * i] = (uint8_t)(sample >> 8);
++			data[2 * i + 1] = (uint8_t)sample;
++		}
++		if (hrc_write_burst(a->dev, HRC_PAGE_VOCODER, 0, data, sizeof(data))) {
++			q->tail += PROMPT_SAMPLES;
++			pending = q->tail != q->head;
++		}
++	}
++	unlock(a);
++	return pending;
++}
++
++void hrc6000_air_prompt_stop(hrc6000_air_t *a)
++{
++	lock(a);
++	hrc6000_air_prompt_t *q = a->prompt;
++	if (q != NULL) {
++		if (q->playing) {
++			w(a, R_PROMPT_PATH, q->saved_path);
++			q->playing = false;
++		}
++		q->tail = q->head;
++	}
++	unlock(a);
++}
++#endif
++
+ // The time of ring sample i: the halves are whole in the ring, each stamped when its interrupt came
+ static uint32_t sample_time(const hrc6000_air_t *a, uint32_t i)
+ {
+@@ -328,6 +396,9 @@
+ // the line out, the FM receive RAM's interrupt on
+ static void copy_on(hrc6000_air_t *a)
+ {
++#if HRC6000_AIR_PROMPT_PCM
++	hrc6000_air_prompt_stop(a);
++#endif
+ 	if (!a->copy_saved) {
+ 		uint8_t f = 0, m = 0;
+ 		a->copy_saved = hrc_read(a->dev, HRC_PAGE_SYS, R_FM_FILT, &f) && hrc_read(a->dev, HRC_PAGE_SYS, R_INT_MASK, &m);
+@@ -351,6 +422,9 @@
+ // The registers copy_on changed back (chip: the chip is still in DMR, else the board's mode entry wrote its own)
+ static void copy_restore(hrc6000_air_t *a, bool chip)
+ {
++#if HRC6000_AIR_PROMPT_PCM
++	hrc6000_air_prompt_stop(a);
++#endif
+ 	a->copy = false;
+ 	if (chip && a->copy_saved) {
+ 		w(a, R_INT_MASK, a->saved_81);
+@@ -889,6 +963,9 @@
+ {
+ 	lock(a);
+ 	if (a->open) {
++#if HRC6000_AIR_PROMPT_PCM
++		hrc6000_air_prompt_stop(a);
++#endif
+ 		if (a->tx != HRC6000_AIR_RX) {
+ 			tx_stop(a, now(a), false);
+ 		}
+@@ -968,6 +1045,9 @@
+ 	bool ok = a->open && a->tx == HRC6000_AIR_RX && !a->rx_paused && (a->fit & AIR_FIT_TX) != 0 && txq_count(a) > 0;
+ 
+ 	if (ok) {
++#if HRC6000_AIR_PROMPT_PCM
++		hrc6000_air_prompt_stop(a);
++#endif
+ 		// The pair the board set for this channel's DMR, scaled to the profile; back after the transmission
+ 		uint8_t m2 = 0, m1 = 0;
+ 		if (hrc_read(a->dev, HRC_PAGE_SYS, R_MOD2, &m2) && hrc_read(a->dev, HRC_PAGE_SYS, R_MOD1, &m1)) {
+diff --git a/drivers/modem/hrc_common/hrc6000_air.h b/drivers/modem/hrc_common/hrc6000_air.h
+--- a/drivers/modem/hrc_common/hrc6000_air.h
++++ b/drivers/modem/hrc_common/hrc6000_air.h
+@@ -110,6 +110,18 @@
+ enum { HRC6000_AIR_RX, HRC6000_AIR_START, HRC6000_AIR_RUN, HRC6000_AIR_LAST, HRC6000_AIR_TAIL };
+ 
+ // may_alias: it lives in the slot engine's event queue too (hrc6000_air_buf_t)
++#if HRC6000_AIR_PROMPT_PCM
++#include "hal_audio.h"
++
++#define HRC6000_PROMPT_QUEUE 256u
++typedef struct {
++	int16_t pcm[HRC6000_PROMPT_QUEUE];
++	uint8_t head, tail;
++	uint8_t saved_path;
++	bool playing;
++} hrc6000_air_prompt_t;
++#endif
++
+ typedef struct hrc6000_air {
+ 	hrc_t *dev;
+ 	const hrc6000_dmr_ops_t *ops;
+@@ -136,6 +148,10 @@
+ 	bool cgap;		// the next half taken does not follow the ring's last
+ 	bool gap_half[2];	// ... per ring half as taken: the soft modem starts over there
+ 
++#if HRC6000_AIR_PROMPT_PCM
++	hrc6000_air_prompt_t *prompt;
++#endif
++
+ 	// Receive through the correlator
+ 	bool rx_on;		// the profile can be received (AIR_FIT_RX)
+ 	uint8_t sync_id;	// the pattern in the correlator
+@@ -220,6 +236,12 @@
+ // The chip back in the DMR receive set-up (chip; else left as it is: the board has it in another mode)
+ void hrc6000_air_tap_stop(hrc6000_air_t *a, bool chip);
+ 
++#if HRC6000_AIR_PROMPT_PCM
++void hrc6000_air_prompt_block(hrc6000_air_t *a, const int16_t pcm[AUDIO_BLOCK_SAMPLES]);
++bool hrc6000_air_prompt_poll(hrc6000_air_t *a);
++void hrc6000_air_prompt_stop(hrc6000_air_t *a);
++#endif
++
+ bool hrc6000_air_tx_begin(hrc6000_air_t *a);
+ bool hrc6000_air_tx_queue(hrc6000_air_t *a, const air_tx_chunk_t *c);
+ uint8_t hrc6000_air_tx_space(const hrc6000_air_t *a);
+diff --git a/platform/stm32f4/hrc/dmr_glue.c b/platform/stm32f4/hrc/dmr_glue.c
+--- a/platform/stm32f4/hrc/dmr_glue.c
++++ b/platform/stm32f4/hrc/dmr_glue.c
+@@ -70,6 +70,10 @@
+ static volatile bool air_on;
+ static air_event_cb_t air_cb;
+ static void *air_ctx;
++#if HRC6000_AIR_PROMPT_PCM
++static hrc6000_air_prompt_t air_prompt;
++static bool air_prompt_enabled;
++#endif
+ #define AIR_ON()	air_on
+ #else
+ #define AIR_ON()	false
+@@ -915,8 +919,35 @@
+ 	eng.txq_tail = eng.txq_head;
+ 	hrc6000_air_init(AIR, eng.dev, &ops, &((air_mem_t *)(void *)eng.evq)->b, AIR_SM,
+ 			 air_tap());
++#if HRC6000_AIR_PROMPT_PCM
++	AIR->prompt = &air_prompt;
++#endif
++}
++
++#if HRC6000_AIR_PROMPT_PCM
++void stm32_hrc_air_prompt_enable(bool enabled)
++{
++	lock(NULL);
++	air_prompt_enabled = enabled;
++	if (!enabled && air_on) {
++		hrc6000_air_prompt_stop(AIR);
++	}
++	unlock(NULL);
+ }
+ 
++void stm32_hrc_air_prompt_block(const int16_t *pcm)
++{
++	if (air_on && air_prompt_enabled) {
++		hrc6000_air_prompt_block(AIR, pcm);
++	}
++}
++
++bool stm32_hrc_air_prompt_poll(void)
++{
++	return air_on && air_prompt_enabled && hrc6000_air_prompt_poll(AIR);
++}
++#endif
++
+ // Rule 1 (hal_air.h): in DMR the speaker carries only the codec's PCM, and in the FM copy set-up the chip's FM
+ // receive doesn't reach the line out; the session keeps the FM feed-through off. Rule 2: in the physical layer mode
+ // the modulator sends TX RAM only
+diff --git a/platform/stm32f4/hrc/dmr_glue.h b/platform/stm32f4/hrc/dmr_glue.h
+--- a/platform/stm32f4/hrc/dmr_glue.h
++++ b/platform/stm32f4/hrc/dmr_glue.h
+@@ -98,6 +98,11 @@
+ // engine and takes the three interrupt lines and this task; close starts the engine again. The HR_C6000 and the
+ // HR_C5000 (the chip description gives what differs)
+ extern const hal_air_t stm32_hrc_air;
++#if HRC6000_AIR_PROMPT_PCM
++void stm32_hrc_air_prompt_enable(bool enabled);
++void stm32_hrc_air_prompt_block(const int16_t *pcm);
++bool stm32_hrc_air_prompt_poll(void);
++#endif
+ // The FM copy as a receive tap (hal_baseband.h): a board with air_tap points board.baseband at it
+ extern const hal_baseband_t stm32_hrc_baseband;
+ #endif
+diff --git a/platform/stm32f4/hrc/i2s_pcm.c b/platform/stm32f4/hrc/i2s_pcm.c
+--- a/platform/stm32f4/hrc/i2s_pcm.c
++++ b/platform/stm32f4/hrc/i2s_pcm.c
+@@ -248,6 +248,11 @@
+ 	} else {
+ 		memset(spk, 0, sizeof spk);
+ 	}
++#if HRC6000_AIR_PROMPT_PCM
++	if (cfg->speaker_block != NULL && running) {
++		cfg->speaker_block(spk);
++	}
++#endif
+ 	// This half has just gone out (TX runs in step with RX), so it is free until the DMA comes back in 20 ms
+ 	for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+ 		out[2 * i] = spk[i];
+@@ -258,8 +263,9 @@
+ static void audio_task(void *arg)
+ {
+ 	(void)arg;
++	TickType_t wait = portMAX_DELAY;
+ 	for (;;) {
+-		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
++		ulTaskNotifyTake(pdTRUE, wait);
+ 		for (;;) {
+ 			taskENTER_CRITICAL();
+ 			uint8_t p = pending;
+@@ -281,6 +287,9 @@
+ 			process(half);
+ 			blocks++;
+ 		}
++#if HRC6000_AIR_PROMPT_PCM
++		wait = running && cfg->speaker_poll != NULL && cfg->speaker_poll() ? pdMS_TO_TICKS(1) : portMAX_DELAY;
++#endif
+ 	}
+ }
+ 
+diff --git a/platform/stm32f4/hrc/i2s_pcm.h b/platform/stm32f4/hrc/i2s_pcm.h
+--- a/platform/stm32f4/hrc/i2s_pcm.h
++++ b/platform/stm32f4/hrc/i2s_pcm.h
+@@ -22,6 +22,11 @@
+ 	// Optional: every block as received, left and right interleaved (2 x AUDIO_BLOCK_SAMPLES), before the callback.
+ 	// Audio task context
+ 	void (*raw_block)(const int16_t *lr);
++#if HRC6000_AIR_PROMPT_PCM
++	// The FM copy still clocks I2S, but the speaker needs servicing through the codec's prompt FIFO.
++	void (*speaker_block)(const int16_t *pcm);
++	bool (*speaker_poll)(void);
++#endif
+ } stm32_i2s_pcm_cfg_t;
+ 
+ typedef struct {
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -112,7 +112,7 @@
+            $(ROOT)/drivers/modem/hrc6000/hrc6000.c $(ROOT)/drivers/modem/hrc_common/hrc.c $(CORE)/dmr/fec/dmrFec.c
+ TESTS   += hrc6000AirTest
+ hrc6000AirTest: hrc6000AirTest.c fuzz.h $(HRCAIR) $(ROOT)/drivers/modem/hrc_common/hrc6000_air.h $(ROOT)/hal/hal_air.h
+-	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -o $@ hrc6000AirTest.c $(HRCAIR)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -DHRC6000_AIR_PROMPT_PCM=1 -o $@ hrc6000AirTest.c $(HRCAIR)
+ 
+ # The P25 engine and the air interface session under it: two radios on made-up providers
+ TESTS   += p25EngineTest
+diff --git a/tests/host/hrc6000AirTest.c b/tests/host/hrc6000AirTest.c
+--- a/tests/host/hrc6000AirTest.c
++++ b/tests/host/hrc6000AirTest.c
+@@ -26,7 +26,7 @@
+ 	uint16_t addr;
+ 	uint16_t n;
+ 	bool read;
+-	uint8_t data[40];
++	uint8_t data[64];
+ } xfer_t;
+ 
+ static xfer_t xlog[16384];
+@@ -1053,6 +1053,39 @@
+ 	CHECK(last_write(4, 0x60) == 0x00 && last_write(4, 0x81) == 0x1B && last_write(4, 0x41) == 0x00);
+ 	CHECK(lock_depth == 0);
+ 
++	hrc6000_air_prompt_t prompt = {0};
++	AIR->prompt = &prompt;
++	regs[4][0x06] = 0x21;
++	int16_t voice[AUDIO_BLOCK_SAMPLES];
++	for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
++		voice[i] = (int16_t)(i * 307 - 20571);
++	}
++	// With FM selected, speaker samples must take the prompt port. A full FIFO consumes no samples.
++	CHECK(!hrc6000_air_prompt_poll(AIR));
++	hrc6000_air_prompt_block(AIR, voice);
++	regs[4][0x88] = 1;
++	CHECK(hrc6000_air_prompt_poll(AIR));
++	CHECK(last_write(4, 0x06) == 0x23);
++	CHECK(count_writes(3, 0, -1) == 0);
++	regs[4][0x88] = 0;
++	for (int block = 0; block < 3; block++) {
++		if (block != 0) {
++			hrc6000_air_prompt_block(AIR, voice);
++		}
++		for (int offset = 0; offset < AUDIO_BLOCK_SAMPLES; offset += 32) {
++			CHECK(hrc6000_air_prompt_poll(AIR) == (offset + 32 < AUDIO_BLOCK_SAMPLES));
++			const xfer_t *burst = &xlog[nx - 1];
++			CHECK(!burst->read && burst->page == 3 && burst->addr == 0 && burst->n == 64);
++			for (int i = 0; i < 32; i++) {
++				uint16_t sample = (uint16_t)voice[offset + i];
++				CHECK(burst->data[2 * i] == (uint8_t)(sample >> 8));
++				CHECK(burst->data[2 * i + 1] == (uint8_t)sample);
++			}
++		}
++	}
++	CHECK(count_writes(3, 0, -1) == 15);
++	CHECK(last_write(4, 0x10) == 0x80 && last_write(4, 0x36) == 0x00);
++
+ 	// The first interrupt only shows which half is filling; from the second on, halves in order, each sample once
+ 	copy_half(0, true);
+ 	CHECK(smg.calls == 0 && AIR->st.halves == 0);
+@@ -1106,16 +1139,32 @@
+ 	nx = 0;
+ 	resets = smg.resets;
+ 	hrc6000_air_rx_restart(AIR);
++	CHECK(last_write(4, 0x06) == 0x21 && !hrc6000_air_prompt_poll(AIR));
+ 	CHECK(last_write(4, 0x10) == 0x80 && last_write(4, 0x34) == 0x00 && AIR->copy);
+ 	copy_half(0, true);
+ 	copy_half(1, true);
+ 	CHECK(smg.resets == resets + 1);
+ 
+ 	// Close: the filters and the interrupt mask as they were, the chip in DMR
++	hrc6000_air_prompt_block(AIR, voice);
++	CHECK(hrc6000_air_prompt_poll(AIR));
+ 	nx = 0;
+ 	hrc6000_air_close(AIR, true);
++	CHECK(last_write(4, 0x06) == 0x21 && !hrc6000_air_prompt_poll(AIR));
+ 	CHECK(!AIR->copy && last_write(4, 0x34) == 0xE4 && last_write(4, 0x81) == 0x19);
+ 	CHECK(last_write(4, 0x10) == dev.chip->dmr_mode(false) && last_write(4, 0x40) == 0xC3);
++	CHECK(hrc6000_air_open(AIR, &q, on_event, NULL));
++	hrc6000_air_prompt_block(AIR, voice);
++	CHECK(hrc6000_air_prompt_poll(AIR));
++	air_tx_chunk_t c = chunk(0x11, HRC6000_AIR_SYMS, 0);
++	CHECK(hrc6000_air_tx_queue(AIR, &c));
++	CHECK(hrc6000_air_tx_begin(AIR));
++	CHECK(last_write(4, 0x06) == 0x21 && last_write(4, 0x10) == 0x66);
++	hrc6000_air_prompt_block(AIR, voice);
++	CHECK(!hrc6000_air_prompt_poll(AIR));
++	hrc6000_air_tx_abort(AIR);
++	CHECK(AIR->copy && !hrc6000_air_prompt_poll(AIR));
++	hrc6000_air_close(AIR, true);
+ 	regs[4][0x82] = 0x02;
+ 	halves = AIR->st.halves;
+ 	hrc6000_air_isr_sys(AIR);

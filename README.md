@@ -3,7 +3,7 @@
 
 # MD-UV390 firmware
 
-Port de DM32-nxdn-p25 para el **TYT MD-UV390 de 5 W** y el **MD-UV390 Plus de 10 W**. Parte del código de XE1POC y usa los controladores STM32F405, HR_C6000 y AT1846S de RadioFoundry. Conserva los avisos de autoría de los dos proyectos e incorpora la corrección de sintonía del AT1846S de [RadioFoundry #1166](https://github.com/RadioFoundry/RadioFoundry/pull/1166).
+Port de DM32-nxdn-p25 para el **TYT MD-UV380 / MD-UV390 de 5 W** y el **MD-UV390 Plus de 10 W**. Parte del código de XE1POC y usa los controladores STM32F405, HR_C6000 y AT1846S de RadioFoundry. Conserva los avisos de autoría de los dos proyectos e incorpora la corrección de sintonía del AT1846S de [RadioFoundry #1166](https://github.com/RadioFoundry/RadioFoundry/pull/1166).
 
 ## Imágenes
 
@@ -25,6 +25,10 @@ El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379d
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
 
 La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
+
+En el MD-UV380 y el MD-UV390 se reportó señal de RX sin audio en NXDN, M17, YSF y D-STAR. El port envía el audio decodificado a la FIFO de tonos del HR_C6000 cuando recibe por la copia FM, que deja en silencio la reproducción I²S. El simulador comprueba las escrituras de PCM y el cierre de esta ruta antes de transmitir o cambiar de modo. Queda por confirmar en el radio que el altavoz reproduce la voz mientras sigue llegando señal.
+
+Después de compilar, ejecuta `make -C .build/firmware/tests/host -j4` para repetir las pruebas del simulador, incluidos los flujos de interfaz, los protocolos y el modelo del HR_C6000.
 
 ## Licencias
 
