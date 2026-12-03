@@ -1,0 +1,149 @@
+diff --git a/boards/mduv380/board.c b/boards/mduv380/board.c
+index 4cc43eb..5307614 100644
+--- a/boards/mduv380/board.c
++++ b/boards/mduv380/board.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // TYT MD-UV380 / MD-UV390 / Retevis RT3S, and the MD-UV390 Plus 10 W (POWER=10w): board descriptor, key map and what sets
+ // the radio apart in the UV380 family (boards/uv380_family/uvf.h, docs/spec/hardware-mduv380.md 1)
+ #include "board.h"
+@@ -9,6 +10,9 @@
+ #include "hrc/vocoder.h"
+ #include "pins.h"
+ #include "fsmc_keypad/fsmc_keypad.h"
++#if CONFIG_DIAG
++#include "ui/fmt.h"
++#endif
+ #if CONFIG_GPS
+ #include "gps_uart/gps_uart.h"
+ #endif
+@@ -20,15 +24,6 @@
+ #include "hostlink/hostlink_ppp.h"
+ #endif
+ 
+-// The Plus 10 W check (hardware-mduv380.md 4): security register 3 byte 0x1C is said to read 0xF4 on that radio, but the
+-// TYT images never read it, so the marker is unconfirmed. A 5 W image refuses to transmit on a radio that has it (it would
+-// drive the PA band select through the backlight pin); a 10 W image doesn't require it, or a Plus without the marker
+-// could never transmit. 0 skips the check (a bench knob, board.mk MDUV380_DEFS)
+-#ifndef MDUV380_10W_CHECK
+-#define MDUV380_10W_CHECK	1
+-#endif
+-#define MARK_10W		0xF4u
+-
+ // Matrix positions, [row][column D0..D7] (hardware-mduv380.md 5): no P1/P2, no top key, no third side key
+ const uint8_t uvf_key_matrix[3][8] = {
+ 	{ KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_0, KEY_STAR },
+@@ -37,25 +32,36 @@ const uint8_t uvf_key_matrix[3][8] = {
+ 	  STM32_KEYPAD_NO_KEY, KEY_SK2, KEY_SK1 },
+ };
+ 
+-static uint8_t mark_10w;	// security register 3 byte 0x1C, read at start-up (0xFF until then or when unreadable)
++#if CONFIG_DIAG
++static uint8_t power_marker;
++static bool power_marker_read;
+ 
+-static const char *tx_block(void)
++static bool mduv380_diag_line(uint8_t i, char *buf, uint8_t len)
+ {
+-#if MDUV380_10W_CHECK
+-#if !RFOUNDRY_POWER_10W
+-	if (mark_10w == MARK_10W) {
+-		return "10 W radio, 5 W image";
++	if (i != 0)
++		return uvf_diag_line(i - 1u, buf, len);
++	if (len == 0)
++		return false;
++	sbuf_t line;
++	sb_init(&line, buf, len);
++	sb_str(&line, RFOUNDRY_POWER_10W ? "10 W image, mark " : "5 W image, mark ");
++	if (power_marker_read) {
++		sb_hex(&line, power_marker, 2);
++		// RadioFoundry #773 found this marker on 5 W hardware too. The physical label determines the image.
++		if (!RFOUNDRY_POWER_10W && power_marker == 0xF4u)
++			sb_str(&line, " (check label)");
++	} else {
++		sb_str(&line, "--");
+ 	}
+-#endif
+-#endif
+-	return NULL;
++	return true;
+ }
++#endif
+ 
+ static void init(void)
+ {
+-	if (!stm32_spi_flash_read_security(3, 0x1C, &mark_10w, 1)) {
+-		mark_10w = 0xFF;
+-	}
++#if CONFIG_DIAG
++	power_marker_read = stm32_spi_flash_read_security(3, 0x1C, &power_marker, 1);
++#endif
+ #if CONFIG_GPS
+ 	uvf_gps_init();	// the G models' module (hardware-mduv380.md 9)
+ #endif
+@@ -101,7 +107,6 @@ const uvf_variant_t uvf_variant = {
+ 	.rf_spurs = rf_spurs,
+ 	.rf_spurs_n = sizeof rf_spurs / sizeof rf_spurs[0],
+ 	.init = init,
+-	.tx_block = tx_block,
+ };
+ 
+ #if CONFIG_RX_EXT
+@@ -197,7 +202,7 @@ const board_t board = {
+ 	.flash = &stm32_spi_flash,
+ 	.chip_reg = uvf_chip_reg,
+ #if CONFIG_DIAG
+-	.diag_line = uvf_diag_line,
++	.diag_line = mduv380_diag_line,
+ 	.diag_reset = uvf_diag_reset,
+ #endif
+ #if CONFIG_DMR
+diff --git a/boards/mduv380/freertos_board.h b/boards/mduv380/freertos_board.h
+new file mode 100644
+index 0000000..05fc43b
+--- /dev/null
++++ b/boards/mduv380/freertos_board.h
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 lyra XE1POC
++#ifndef MDUV380_FREERTOS_BOARD_H
++#define MDUV380_FREERTOS_BOARD_H
++
++// Additional stack for the patched APRS startup, digital frame decoder and I2S voice path.
++#define configTOTAL_HEAP_SIZE (32 * 1024)
++#define START_TASK_STACK 768
++#define DMR_TASK_STACK 768
++#define AUDIO_TASK_STACK 1536
++
++#endif
+diff --git a/platform/stm32f4/hrc/dmr_glue.c b/platform/stm32f4/hrc/dmr_glue.c
+index 95effc0..ac1b23f 100644
+--- a/platform/stm32f4/hrc/dmr_glue.c
++++ b/platform/stm32f4/hrc/dmr_glue.c
+@@ -32,7 +32,9 @@
+ #endif
+ 
+ #define DMR_TASK_PRIORITY	(configMAX_PRIORITIES - 2)
++#ifndef DMR_TASK_STACK
+ #define DMR_TASK_STACK		512	// words: the stack's callback runs on it
++#endif
+ #define DMR_POLL_MS		10
+ // The three lines on pins 0-2 of the board's port: EXTI0-2
+ #define INT_TS		GPIO_PIN_0
+diff --git a/platform/stm32f4/hrc/i2s_pcm.c b/platform/stm32f4/hrc/i2s_pcm.c
+index 1ec6d98..60f5fc2 100644
+--- a/platform/stm32f4/hrc/i2s_pcm.c
++++ b/platform/stm32f4/hrc/i2s_pcm.c
+@@ -32,7 +32,9 @@
+ #define DMA_RAM_OK(p)		configASSERT(((uintptr_t)(p) >> 24) == 0x20u)
+ 
+ #define AUDIO_TASK_PRIORITY	5	// above the radio task: a late block is an audible gap
++#ifndef AUDIO_TASK_STACK
+ #define AUDIO_TASK_STACK	1280	// words: the vocoder in the callback needs about 4 KB (stock_vocoder.c)
++#endif
+ #define AUDIO_IRQ_PRIORITY	6	// numerically >= 4 for FreeRTOS API calls
+ 
+ #define PIN_I2S_WS		GPIOA, GPIO_PIN_15	// AF6

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 lyra XE1POC
+"""Build the MD-UV390 port and package the codec-free firmware for each power variant."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+WORK = ROOT / ".build"
+SOURCE_URL = "https://github.com/donttellmeimcute/DM32-nxdn-p25.git"
+SOURCE_COMMIT = "f72c12bdd51845379db373ddcb5a7e7f4395e67c"
+RFOUNDRY_COMMIT = "e89121e97a314f0ddd0475f848713ba10710d7db"
+BOARD = "mduv380"
+POWER_OPTIONS = ("5w", "10w")
+STM32_SUBMODULES = ("cmsis-core", "cmsis-device-f4", "stm32f4xx-hal-driver", "tinyusb")
+BUILD_FEATURES = {
+    "CONFIG_DSTAR": "y",
+    "CONFIG_M17": "n",
+    "CONFIG_MDC1200": "y",
+    "CONFIG_SFR": "n",
+    "CONFIG_USB_NETWORK": "n",
+    "CONFIG_HOTSPOT_SPLIT": "n",
+}
+
+
+def run(*command, cwd=ROOT, env=None):
+    subprocess.run(command, cwd=cwd, env=env, check=True)
+
+
+def revision(tree, *args):
+    return subprocess.check_output(("git", *args), cwd=tree, text=True).strip()
+
+
+def prepare():
+    source = WORK / "dm32-source"
+    tree = WORK / "firmware"
+    if not (source / ".git").is_dir():
+        source.mkdir(parents=True, exist_ok=True)
+        if any(source.iterdir()):
+            raise SystemExit(f"{source} must be empty before the first build")
+        run("git", "init", "-q", cwd=source)
+    head = subprocess.run(("git", "rev-parse", "--verify", "--quiet", "HEAD"), cwd=source,
+                          capture_output=True, text=True)
+    if head.returncode == 1:
+        run("git", "fetch", "-q", "--depth=1", SOURCE_URL, SOURCE_COMMIT, cwd=source)
+        run("git", "checkout", "-q", "--detach", SOURCE_COMMIT, cwd=source)
+    elif head.returncode != 0 or head.stdout.strip() != SOURCE_COMMIT:
+        raise SystemExit("The build source checkout is at the wrong revision")
+    if revision(source, "status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("The build source checkout has local changes")
+    run(sys.executable, "-c", "from pathlib import Path; import sys; "
+        "from tools.build_current import PIN, prepare; "
+        "assert PIN == sys.argv[2], 'RadioFoundry pin changed'; "
+        "prepare(Path(sys.argv[1]), dstar=True)", str(tree), RFOUNDRY_COMMIT, cwd=source)
+    run("git", "submodule", "update", "--init", "--depth=1", "--jobs=4",
+        *(f"third_party/{name}" for name in STM32_SUBMODULES), cwd=tree)
+    for patch in sorted((ROOT / "patches").glob("*.patch")):
+        run("git", "apply", "-C1" if patch.name.startswith("01-") else "--binary", patch, cwd=tree)
+    return source, tree
+
+
+def package_variant(tree, out, power, commit, git_time, jobs, env):
+    build = f"build/uv390-{power}"
+    suffix = "-10w" if power == "10w" else ""
+    run("make", "--no-print-directory", "-s", f"-j{jobs}", f"BOARD={BOARD}", f"POWER={power}",
+        f"BUILD={build}", f"GITVERSION={commit[:8]}", "GITDIRTY=", f"RFOUNDRY_GIT_TIME={git_time}",
+        "all", "stack-check", cwd=tree, env=env)
+    run(sys.executable, "tools/release.py", "--board", BOARD, "--build-option", f"POWER={power}",
+        "--version", f"uv390-{commit[:8]}", "--git", commit,
+        "--bin", f"{build}/rfoundry_{BOARD}{suffix}.bin", "--out", out, cwd=tree, env=env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--power", choices=POWER_OPTIONS, help="Build one power class. The default builds both.")
+    parser.add_argument("--cross", default=os.environ.get("CROSS", "arm-none-eabi-"))
+    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
+    parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    compiler = shutil.which(args.cross + "gcc")
+    if compiler is None:
+        parser.error(f"{args.cross}gcc is missing. Install Arm GNU Toolchain or pass --cross.")
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+
+    source, tree = prepare()
+    commit = revision(ROOT, "rev-parse", "HEAD")
+    git_time = revision(ROOT, "show", "-s", "--format=%ct", commit)
+    run("git", "fetch", "-q", "--depth=1", ROOT, commit, cwd=tree)
+    env = {**os.environ, **BUILD_FEATURES, "CROSS": str(Path(compiler).absolute())[:-3]}
+    out = args.out.resolve()
+    powers = (args.power,) if args.power else POWER_OPTIONS
+    for power in powers:
+        package_variant(tree, out, power, commit, git_time, args.jobs, env)
+
+    shutil.copyfile(source / "LICENSE", out / "LICENSE-GPL.txt")
+    shutil.copyfile(tree / "LICENSE", out / "LICENSE-RadioFoundry.txt")
+    for name in ("AUTHORS", "CONTRIBUTORS"):
+        if (tree / name).is_file():
+            shutil.copyfile(tree / name, out / name)
+    notices = out / "third-party-notices"
+    shutil.copytree(tree / "LICENSES", notices, dirs_exist_ok=True)
+    shutil.copyfile(tree / "platform" / "stm32f4" / "THIRD_PARTY", notices / "STM32F4.txt")
+    provenance = {"port": commit, "dm32-nxdn-p25": SOURCE_COMMIT, "radiofoundry": RFOUNDRY_COMMIT,
+                  "arm_gcc": subprocess.check_output((compiler, "--version"), text=True).splitlines()[0],
+                  "power": powers, "feature_overrides": BUILD_FEATURES, "radio_tested": False}
+    (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

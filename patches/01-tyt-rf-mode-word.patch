@@ -1,0 +1,368 @@
+diff --git a/boards/mduv380/board.c b/boards/mduv380/board.c
+index b224702b..936fb3d1 100644
+--- a/boards/mduv380/board.c
++++ b/boards/mduv380/board.c
+@@ -70,6 +70,25 @@ static void init(void)
+ #endif
+ }
+ 
++// AT1846S 0x05 at the channels where the radio's own clocks put a spur on the receiver, on top of the 26 MHz
++// reference rule (hardware-mduv380.md 2): 0x8543 as at the reference harmonics, 0x8643 (the data sheet's 26 MHz word near
++// 445 MHz) at 405.4, 439.6 and beside 455 MHz, 0x8443 at 407.1 MHz. Exact channel frequencies; the same on the 5 W and
++// 10 W builds
++static const at1846s_spur_t rf_spurs[] = {
++	{ 405400000u, 0x8643u }, { 407100000u, 0x8443u }, { 408100000u, 0x8543u },
++	{ 409400000u, 0x8543u }, { 409600000u, 0x8543u }, { 411900000u, 0x8543u },
++	{ 413600000u, 0x8543u }, { 416800000u, 0x8543u }, { 418400000u, 0x8543u },
++	{ 420875000u, 0x8543u }, { 424600000u, 0x8543u }, { 424900000u, 0x8543u },
++	{ 428200000u, 0x8543u }, { 430600000u, 0x8543u }, { 431400000u, 0x8543u },
++	{ 431500000u, 0x8543u }, { 432200000u, 0x8543u }, { 432250000u, 0x8543u },
++	{ 432300000u, 0x8543u }, { 432400000u, 0x8543u }, { 433000000u, 0x8543u },
++	{ 433100000u, 0x8543u }, { 434700000u, 0x8543u }, { 439600000u, 0x8643u },
++	{ 443625000u, 0x8543u }, { 446100000u, 0x8543u }, { 450900000u, 0x8543u },
++	{ 452600000u, 0x8543u }, { 454900000u, 0x8643u }, { 455100000u, 0x8643u },
++	{ 466375000u, 0x8543u }, { 467600000u, 0x8543u }, { 467700000u, 0x8543u },
++	{ 467800000u, 0x8543u }, { 468200000u, 0x8543u }, { 468300000u, 0x8543u },
++};
++
+ // hardware-mduv380.md: 4 (every factory type kept, always RGB order), 6 (raw / 40.3 per 0.1 V; the volume pot ends of
+ // the MD-UV380 22..2070 and the RT3S 23..2020, break 309 / 317, which one image can't tell apart: the higher bottom plus
+ // 7 counts of margin, where the RT3S reads unsteadily, the lower top so both reach 100 %, the break between), 7 and 8
+@@ -87,6 +106,9 @@ const uvf_variant_t uvf_variant = {
+ 	.frac = { { 350, 700, 340, 610 }, { 400, 700, 250, 550 } },
+ 	.cal_k = { { 630, 1000, 1000, 1100 }, { 720, 1000, 1050, 1250 } },
+ #endif
++	.rf_spur_step_hz = 6500000u,	// 26 MHz reference / 4
++	.rf_spurs = rf_spurs,
++	.rf_spurs_n = sizeof rf_spurs / sizeof rf_spurs[0],
+ 	.init = init,
+ 	.hw_line = hw_line,
+ };
+diff --git a/boards/uv380_family/radio_uvf.c b/boards/uv380_family/radio_uvf.c
+index f6ba5e59..bab6443e 100644
+--- a/boards/uv380_family/radio_uvf.c
++++ b/boards/uv380_family/radio_uvf.c
+@@ -87,6 +87,8 @@ static struct {
+ 	// DMR per-burst keying (shared with the modem ISRs)
+ 	volatile bool dmr_armed;	// tx() in DMR mode: TX frequency and drive known
+ 	volatile uint32_t dmr_tx_hz;
++	volatile uint16_t dmr_tx_r05;	// AT1846S 0x05 for the TX channel (at1846s_r05)
++	volatile uint16_t rx_r05;	// and for the RX channel: a split channel can need another word
+ 	volatile uint32_t dmr_drive;
+ 	volatile bool dmr_uhf;
+ 	volatile uint32_t rf_tuned_hz;	// what the AT1846S synthesizer holds, 0 unknown
+@@ -423,7 +425,8 @@ static bool rf_to_rx(void)
+ 	if (ok && r.rf_tuned_hz != r.rx_tune_hz) {
+ 		uint32_t word = at1846s_freq_word(r.rx_tune_hz);
+ 		r.rf_tuned_hz = 0;
+-		ok = rf_isr_write(0x29, (uint16_t)((word >> 16) & 0x3FFFu)) && rf_isr_write(0x2A, (uint16_t)(word & 0xFFFFu));
++		ok = (r.dmr_tx_r05 == r.rx_r05 || rf_isr_write(0x05, r.rx_r05))	// the RX channel's mode word back
++			&& rf_isr_write(0x29, (uint16_t)((word >> 16) & 0x3FFFu)) && rf_isr_write(0x2A, (uint16_t)(word & 0xFFFFu));
+ 		if (ok) {
+ 			r.rf_tuned_hz = r.rx_tune_hz;
+ 		}
+@@ -471,6 +474,7 @@ static bool rf_key(void)
+ 	r.keyed_direct = false;
+ 	r.keyed_n[0]++;
+ 	bool ok = rf_isr_write(0x30, at1846s_state_value(rf_bw(r.rx_bw), AT1846S_STATE_IDLE))
++		&& (r.dmr_tx_r05 == r.rx_r05 || rf_isr_write(0x05, r.dmr_tx_r05))	// the TX channel's mode word
+ 		&& rf_isr_write(0x29, (uint16_t)((word >> 16) & 0x3FFFu))
+ 		&& rf_isr_write(0x2A, (uint16_t)(word & 0xFFFFu));
+ 	if (ok) {
+@@ -667,7 +671,7 @@ static void rf_resync(void)
+ 		count(hrc_write(&r.modem, 4, 0x04, (uint8_t)r.rf_ref));
+ 	}
+ 	if (r.rx_valid) {
+-		count(at1846s_set_freq(&r.rf, r.rx_tune_hz));	// forced writes of 0x30 (idle), 0x29, 0x2A
++		count(at1846s_set_freq(&r.rf, r.rx_tune_hz, r.rx_hz));	// forced writes of 0x30 (idle), 0x05, 0x29, 0x2A
+ 		r.rf_tuned_hz = r.rx_tune_hz;
+ 	}
+ 	count(at1846s_set_state(&r.rf, r.rx_valid ? AT1846S_STATE_RX : AT1846S_STATE_IDLE));	// forced
+@@ -790,6 +794,11 @@ static void init(void)
+ 	uint32_t pwd_ms = hal_millis();
+ 
+ 	at1846s_attach(&r.rf, &rf_bus);
++	static at1846s_spur_cfg_t spur = { .step_r05 = AT1846S_R05_26M };	// the family's 26 MHz reference
++	spur.step_hz = uvf_variant.rf_spur_step_hz;
++	spur.spurs = uvf_variant.rf_spurs;
++	spur.spurs_n = uvf_variant.rf_spurs_n;
++	at1846s_set_spurs(&r.rf, &spur);
+ 	count(at1846s_init(&r.rf));
+ 
+ 	while ((uint32_t)(hal_millis() - pwd_ms) < C6000_PWD_WAIT_MS) {
+@@ -822,7 +831,7 @@ static uint32_t rx_tune(uint32_t hz)
+ static void rx_retune(void)
+ {
+ 	if (r.rx_valid && !r.tx_on && !r.asleep && r.rf_tuned_hz != r.rx_tune_hz) {
+-		count(at1846s_set_freq(&r.rf, r.rx_tune_hz));
++		count(at1846s_set_freq(&r.rf, r.rx_tune_hz, r.rx_hz));
+ 		count(at1846s_set_state(&r.rf, AT1846S_STATE_RX));
+ 		r.rf_tuned_hz = r.rx_tune_hz;
+ 	}
+@@ -953,6 +962,7 @@ static bool rx_set(uint32_t hz, radio_bw_t bw, const subtone_t *rx_tone, bool ke
+ 	tone_restore();
+ 	inject_stop();
+ 	r.rx_hz = hz;
++	r.rx_r05 = at1846s_r05(r.rf.spur, hz);
+ 	r.rx_tune_hz = tune;
+ 	r.rx_bw = bw;
+ 	r.rx_tone = rx_tone != NULL ? *rx_tone : (subtone_t){ TONE_NONE, 0 };
+@@ -964,7 +974,7 @@ static bool rx_set(uint32_t hz, radio_bw_t bw, const subtone_t *rx_tone, bool ke
+ 	count(at1846s_set_bandwidth(&r.rf, rf_bw(bw)));
+ 	count(at1846s_set_mode(&r.rf, r.mode == RADIO_MODE_DMR ? AT1846S_MODE_DMR : AT1846S_MODE_FM));
+ 	if (!back) {
+-		count(at1846s_set_freq(&r.rf, tune));
++		count(at1846s_set_freq(&r.rf, tune, hz));
+ 	}
+ 	apply_rx_tone();
+ 	if (!back) {
+@@ -1026,6 +1036,7 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 		int32_t dmr_offset = bw == RADIO_BW_25K ? UVF_TX_OFFSET_HZ_25K : UVF_TX_OFFSET_HZ_12K5;
+ 		count(hrc_set_mod_gain(&r.modem, cal.dmr_i, cal.dmr_q));
+ 		r.dmr_tx_hz = (uint32_t)((int32_t)hz + dmr_offset);
++		r.dmr_tx_r05 = at1846s_r05(r.rf.spur, hz);
+ 		r.dmr_drive = drive;
+ 		r.dmr_uhf = uhf;
+ 		// The burst's key-up points from the cal table at the TX frequency (radio/pa_keyup.h)
+@@ -1069,7 +1080,7 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 	count(at1846s_set_bandwidth(&r.rf, rf_bw(bw)));
+ 	count(at1846s_set_mode(&r.rf, AT1846S_MODE_FM));
+ 	count(at1846s_set_tx_tone(&r.rf, tone, tone_value));
+-	count(at1846s_set_freq(&r.rf, (uint32_t)((int32_t)hz + offset)));
++	count(at1846s_set_freq(&r.rf, (uint32_t)((int32_t)hz + offset), hz));
+ 	count(at1846s_set_state(&r.rf, AT1846S_STATE_FM_TX));
+ 
+ 	uvf_backlight_tx(true);	// the TX rate before the PA comes on
+diff --git a/boards/uv380_family/uvf.h b/boards/uv380_family/uvf.h
+index 357dd1bb..0e28c8b7 100644
+--- a/boards/uv380_family/uvf.h
++++ b/boards/uv380_family/uvf.h
+@@ -14,6 +14,7 @@
+ #include "board.h"
+ #include "spi_flash/spi_flash.h"
+ #include "radio/pa_keyup.h"
++#include "rf/at1846s/at1846s.h"
+ 
+ // One band's five power levels (docs/testing/power-calibration.md): the two low levels are fixed drives, the next two
+ // lie between factory rows, the top level is the high row
+@@ -41,6 +42,12 @@ typedef struct {
+ 	// DMR key-up constants (radio/pa_keyup.h), [VHF, UHF], measured on the radio; NULL: the PA keyed at the step's
+ 	// drive 1 ms after the RF TX interrupt, as before the rule
+ 	const pa_keyup_cfg_t *keyup;
++	// AT1846S 0x05 (at1846s.h, hardware-dm1701.md 5.6): the reference clock / 4 for the special word at its multiples
++	// (6.5 MHz for 26 MHz), or 0 to keep the normal word there; and the radio's own spur channels with their words,
++	// checked first, or NULL
++	uint32_t rf_spur_step_hz;
++	const at1846s_spur_t *rf_spurs;
++	uint8_t rf_spurs_n;
+ 	// The channel knob counts the other way: the same pins, the A and B phases swapped on the board (10.3)
+ 	bool enc_reverse;
+ 	// Board start-up after the shared one (board_init), or NULL: GPS and the radio's own checks
+diff --git a/drivers/rf/at1846s/at1846s.c b/drivers/rf/at1846s/at1846s.c
+index 0270bee2..9f83eb19 100644
+--- a/drivers/rf/at1846s/at1846s.c
++++ b/drivers/rf/at1846s/at1846s.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // AT1846S RF transceiver driver (docs/spec/hardware-dm1701.md section 5; AT1846S datasheet and programming guide)
+ #include "at1846s.h"
++#include <stddef.h>
+ #include "rf/subaudio/subaudio.h"
+ 
+ #define REG_PAGE	0x7F
+@@ -45,7 +46,7 @@ static const reg_val_t init_regs[] = {
+ 	{ 0x5A, 0x06DB },
+ 	{ 0x63, 0x16AD },	// pre-emphasis bypass threshold
+ 	{ 0x0F, 0x8A24 },
+-	{ 0x05, 0x8763 },
++	{ 0x05, AT1846S_R05_NORMAL },
+ 	{ 0x30, 0x40A4 },	// prepare calibration
+ 	{ 0x30, 0x40A6 },	// calibration enable
+ };
+@@ -187,9 +188,31 @@ void at1846s_cache_clear(at1846s_t *dev)
+ 	dev->page = -1;
+ }
+ 
++uint16_t at1846s_r05(const at1846s_spur_cfg_t *cfg, uint32_t hz)
++{
++	if (cfg == NULL) {
++		return AT1846S_R05_NORMAL;
++	}
++	for (uint8_t i = 0; i < cfg->spurs_n; i++) {
++		if (cfg->spurs[i].hz == hz) {
++			return cfg->spurs[i].r05;
++		}
++	}
++	if (cfg->step_hz != 0u && hz % cfg->step_hz == 0u) {
++		return cfg->step_r05;
++	}
++	return AT1846S_R05_NORMAL;
++}
++
++void at1846s_set_spurs(at1846s_t *dev, const at1846s_spur_cfg_t *cfg)
++{
++	dev->spur = cfg;
++}
++
+ void at1846s_attach(at1846s_t *dev, const at1846s_bus_t *bus)
+ {
+ 	dev->bus = bus;
++	dev->spur = NULL;
+ 	at1846s_cache_clear(dev);
+ 	dev->bw = -1;
+ 	dev->mode = -1;
+@@ -324,12 +347,12 @@ static at1846s_bw_t cur_bw(const at1846s_t *dev)
+ 	return dev->bw == AT1846S_BW_25K ? AT1846S_BW_25K : AT1846S_BW_12K5;
+ }
+ 
+-bool at1846s_set_freq(at1846s_t *dev, uint32_t hz)
++bool at1846s_set_freq(at1846s_t *dev, uint32_t hz, uint32_t ch_hz)
+ {
+ 	uint32_t word = at1846s_freq_word(hz);
+ 	bool ok = at1846s_write_force(dev, 0, REG_CTRL, at1846s_state_value(cur_bw(dev), AT1846S_STATE_IDLE));
+ 	dev->state = AT1846S_STATE_IDLE;
+-	ok &= at1846s_write_force(dev, 0, 0x05, 0x8763);
++	ok &= at1846s_write_force(dev, 0, 0x05, at1846s_r05(dev->spur, ch_hz));
+ 	ok &= at1846s_write_force(dev, 0, 0x29, (uint16_t)((word >> 16) & 0x3FFFu));
+ 	ok &= at1846s_write_force(dev, 0, 0x2A, (uint16_t)(word & 0xFFFFu));
+ 	ok &= at1846s_write(dev, 0, 0x49, 0x0C15);	// squelch open / shut thresholds
+diff --git a/drivers/rf/at1846s/at1846s.h b/drivers/rf/at1846s/at1846s.h
+index 9657a39b..0b01552a 100644
+--- a/drivers/rf/at1846s/at1846s.h
++++ b/drivers/rf/at1846s/at1846s.h
+@@ -41,8 +41,27 @@ typedef enum { AT1846S_TONE_NONE, AT1846S_TONE_CTCSS, AT1846S_TONE_DCS, AT1846S_
+ // The CTCSS register value used to send DCS (134.4 Hz, the DCS bit rate)
+ #define AT1846S_DCS_TONE_REG	13440u
+ 
++// Reg 0x05, the synthesizer's mode (5.6): the normal word, or a special one where a clock harmonic falls on the
++// channel. The chip's register table gives the special words by reference clock (0x8543 for 25.6 or 26 MHz, 0x86D3 for
++// 12.8 or 13 MHz) and its special frequencies as multiples of the clock / 4. A board can name more frequencies with
++// their own words (spurs from its other clocks)
++#define AT1846S_R05_NORMAL	0x8763u
++#define AT1846S_R05_26M		0x8543u		// 25.6 or 26 MHz reference
++#define AT1846S_R05_13M		0x86D3u		// 12.8 or 13 MHz reference
++typedef struct {
++	uint32_t hz;
++	uint16_t r05;
++} at1846s_spur_t;
++typedef struct {
++	uint32_t step_hz;	// the reference clock / 4 (6.5 MHz for 26 MHz); 0: no harmonic rule
++	uint16_t step_r05;	// the special word at the step's multiples
++	const at1846s_spur_t *spurs;	// the board's own frequencies, checked first; exact match
++	uint8_t spurs_n;
++} at1846s_spur_cfg_t;
++
+ typedef struct {
+ 	const at1846s_bus_t *bus;
++	const at1846s_spur_cfg_t *spur;	// NULL: 0x05 stays normal at every frequency
+ 	uint16_t cache[2][128];
+ 	uint32_t valid[2][4];	// one bit per cached register
+ 	int8_t page;		// selected page, -1 unknown
+@@ -56,6 +75,9 @@ typedef struct {
+ 
+ // Synthesizer word for a frequency: 1/16 kHz units, rounded (5.6). 0x29 takes bits 29:16, 0x2A bits 15:0
+ uint32_t at1846s_freq_word(uint32_t hz);
++// Reg 0x05 word for a channel (cfg NULL: the normal word). Exact frequencies: a channel 2.5 kHz off a harmonic is
++// a normal one
++uint16_t at1846s_r05(const at1846s_spur_cfg_t *cfg, uint32_t hz);
+ // Reg 0x30 value for a state at a bandwidth (5.3)
+ uint16_t at1846s_state_value(at1846s_bw_t bw, at1846s_state_t state);
+ // Reg 0x5B match / unmatch threshold byte for a CTCSS register value (Hz x 100)
+@@ -68,6 +90,9 @@ bool at1846s_tone_match(uint16_t flags, at1846s_tone_t type);
+ // --- Register access ---
+ 
+ void at1846s_attach(at1846s_t *dev, const at1846s_bus_t *bus);
++// The board's special frequencies for reg 0x05 (NULL: none): after at1846s_attach, which clears them, and before
++// at1846s_init
++void at1846s_set_spurs(at1846s_t *dev, const at1846s_spur_cfg_t *cfg);
+ // Cached write: skipped when the cache already holds the value
+ bool at1846s_write(at1846s_t *dev, uint8_t page, uint8_t reg, uint16_t val);
+ // Always written
+@@ -90,8 +115,10 @@ bool at1846s_set_bandwidth(at1846s_t *dev, at1846s_bw_t bw);
+ // FM or DMR mode table (5.5); no-op when already applied. Bandwidth and mode tables both reset reg 0x3A, so set the
+ // RX tone again after either
+ bool at1846s_set_mode(at1846s_t *dev, at1846s_mode_t mode);
+-// Tune with the receiver off (5.6 steps 1-5). Leaves the chip idle; set the state after
+-bool at1846s_set_freq(at1846s_t *dev, uint32_t hz);
++// Tune with the receiver off (5.6 steps 1-5): idle, 0x05 for the channel (at1846s_r05 of ch_hz), then hz. hz is the
++// synthesizer's frequency, ch_hz the channel's (they differ by the board's offsets). Leaves the chip idle; set the
++// state after
++bool at1846s_set_freq(at1846s_t *dev, uint32_t hz, uint32_t ch_hz);
+ bool at1846s_set_state(at1846s_t *dev, at1846s_state_t state);
+ // Sub-audio (5.7). value: CTCSS Hz x 10, DCS the 9-bit code (octal digits as 3-bit groups, 023 -> 0x13)
+ bool at1846s_set_tx_tone(at1846s_t *dev, at1846s_tone_t type, uint16_t value);
+diff --git a/tests/host/at1846sTest.c b/tests/host/at1846sTest.c
+index f9e7d6fc..0e80bd65 100644
+--- a/tests/host/at1846sTest.c
++++ b/tests/host/at1846sTest.c
+@@ -158,7 +158,7 @@ static void test_init(void)
+ 	// Frequency: idle, 0x05, words, thresholds, all forced
+ 	CHECK(at1846s_set_bandwidth(&dev, AT1846S_BW_12K5));
+ 	log_reset();
+-	CHECK(at1846s_set_freq(&dev, 409750000));
++	CHECK(at1846s_set_freq(&dev, 409750000, 409750000));
+ 	CHECK(n_wr == 5);
+ 	CHECK(log_wr[0].reg == 0x30 && log_wr[0].val == 0x6006);
+ 	CHECK(log_wr[1].reg == 0x05 && log_wr[1].val == 0x8763);
+@@ -166,7 +166,7 @@ static void test_init(void)
+ 	CHECK(log_wr[3].reg == 0x2A && log_wr[3].val == 0x0960);
+ 	CHECK(log_wr[4].reg == 0x49 && log_wr[4].val == 0x0C15);
+ 	log_reset();
+-	CHECK(at1846s_set_freq(&dev, 409750000));
++	CHECK(at1846s_set_freq(&dev, 409750000, 409750000));
+ 	CHECK(n_wr == 4);			// 0x49 cached, the rest always written
+ 	CHECK(at1846s_set_state(&dev, AT1846S_STATE_FM_TX));
+ 	CHECK(last_write(0x30) == 0x6046);
+@@ -272,7 +272,7 @@ static void test_bw_sequence(void)
+ 	CHECK(at1846s_set_state(&dev, AT1846S_STATE_RX) && last_write(0x30) == 0x7026);
+ 	CHECK(at1846s_set_state(&dev, AT1846S_STATE_FM_TX) && last_write(0x30) == 0x7046);
+ 	log_reset();
+-	CHECK(at1846s_set_freq(&dev, 461862500));
++	CHECK(at1846s_set_freq(&dev, 461862500, 461862500));
+ 	CHECK(log_wr[0].reg == 0x30 && log_wr[0].val == 0x7006);	// idle keeps the 25 kHz bits
+ 	CHECK(at1846s_freq_word(461862500) == 7389800);
+ 
+@@ -288,6 +288,35 @@ static void test_bw_sequence(void)
+ 	CHECK(n_wr > 0 && last_write(0x58) == 0xBC85);
+ }
+ 
++// Reg 0x05: the board's frequencies first, then the reference harmonics, else normal; chosen by the channel, not the
++// synthesizer frequency (offsets)
++static void test_spurs(void)
++{
++	static const at1846s_spur_t spurs[] = { { 455100000u, 0x8643u }, { 455000000u, 0x8443u } };
++	at1846s_spur_cfg_t cfg = { .step_hz = 6500000u, .step_r05 = AT1846S_R05_26M, .spurs = spurs, .spurs_n = 2 };
++	CHECK(at1846s_r05(NULL, 136500000u) == AT1846S_R05_NORMAL);
++	CHECK(at1846s_r05(&cfg, 136500000u) == AT1846S_R05_26M);
++	CHECK(at1846s_r05(&cfg, 409500000u) == AT1846S_R05_26M);
++	CHECK(at1846s_r05(&cfg, 409502500u) == AT1846S_R05_NORMAL);	// exact only
++	CHECK(at1846s_r05(&cfg, 455100000u) == 0x8643u);
++	CHECK(at1846s_r05(&cfg, 455000000u) == 0x8443u);		// the table wins over the rule
++	CHECK(at1846s_r05(&cfg, 461862500u) == AT1846S_R05_NORMAL);
++	cfg.step_hz = 0u;
++	CHECK(at1846s_r05(&cfg, 136500000u) == AT1846S_R05_NORMAL);
++	cfg.step_hz = 6500000u;
++
++	at1846s_t dev;
++	at1846s_attach(&dev, &bus);
++	at1846s_set_spurs(&dev, &cfg);
++	CHECK(at1846s_init(&dev) && at1846s_init_finish(&dev));
++	log_reset();
++	CHECK(at1846s_set_freq(&dev, 136503000u, 136500000u));	// TX word offset, channel on the harmonic
++	CHECK(log_wr[1].reg == 0x05 && log_wr[1].val == AT1846S_R05_26M);
++	log_reset();
++	CHECK(at1846s_set_freq(&dev, 461865500u, 461862500u));	// back to normal on the next channel
++	CHECK(log_wr[1].reg == 0x05 && log_wr[1].val == AT1846S_R05_NORMAL);
++}
++
+ int main(void)
+ {
+ 	test_pure();
+@@ -296,6 +325,7 @@ int main(void)
+ 	test_dcs();
+ 	test_ctcss();
+ 	test_bw_sequence();
++	test_spurs();
+ 	if (failures) {
+ 		printf("# FAILED %d\n", failures);
+ 		return 1;

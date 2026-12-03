@@ -1,2 +1,33 @@
-# MD-UV390-firmware
-Private port of DM32-nxdn-p25 for the TYT MD-UV390 5W and Plus 10 W.
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (c) 2026 lyra XE1POC -->
+
+# MD-UV390 firmware
+
+Port de DM32-nxdn-p25 para el **TYT MD-UV390 de 5 W** y el **MD-UV390 Plus de 10 W**. Parte del código de XE1POC y usa los controladores STM32F405, HR_C6000 y AT1846S de RadioFoundry. Conserva los avisos de autoría de los dos proyectos.
+
+## Imágenes
+
+| Modelo | Opción | Nombre de imagen |
+| --- | --- | --- |
+| MD-UV390 de 5 W | `POWER=5w` | `rfoundry-mduv380-uv390-<commit>.bin` |
+| MD-UV390 Plus de 10 W | `POWER=10w` | `rfoundry-mduv380-10w-uv390-<commit>.bin` |
+
+Confirma la potencia con la etiqueta del radio o su caja. El selector de banda del amplificador y la retroiluminación intercambian pines entre ambas placas. El marcador de la memoria de fábrica es ambiguo y aparece como aviso en Diagnóstico. La compilación usa el mapa de pines y las tablas de potencia de cada placa y conserva la protección que exige calibración de fábrica válida para transmitir.
+
+## Compilación
+
+Instala Git, Python 3, GNU Make y Arm GNU Toolchain 14.3.Rel1. Desde la raíz ejecuta `python3 build.py` para compilar las dos imágenes o `python3 build.py --power 10w` para compilar solo una. `--cross` permite indicar la ruta al prefijo `arm-none-eabi-`.
+
+El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379db373ddcb5a7e7f4395e67c`, conserva su revisión de RadioFoundry y aplica los cambios de este repositorio. `dist/` contiene los binarios, manifiestos, sumas SHA-256, procedencia y avisos de licencia. GitHub Actions publica el mismo paquete como artefacto en el repositorio privado.
+
+## Estado
+
+Incluye FM, DMR, P25, NXDN y YSF. D-STAR se compila como experimental. El HR_C6000 aproxima en TX el pulso de D-STAR con su filtro de DMR. Los tiempos del códec y la interoperabilidad de D-STAR quedan pendientes de confirmar en el TYT. M17 queda pendiente de adaptar a la memoria del STM32. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
+
+La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
+
+## Primera instalación de prueba
+
+Respalda el codeplug con el CPS de TYT. Conserva el firmware original de la variante exacta para restaurar el radio. Las imágenes de este repositorio se empaquetan sin el códec propietario. Para instalar desde el firmware de fábrica con `rfoundry`, proporciona el archivo original compatible mediante `--stock`. Usa el binario y su manifiesto del mismo paquete, y selecciona explícitamente la potencia de la etiqueta con `--option POWER=5w` o `--option POWER=10w`. Entra en DFU manteniendo PTT y SK1 al encender.
+
+Consulta [las instrucciones de instalación de RadioFoundry](https://radiofoundry.org/docs/user/02-installing) y [la referencia de la familia MD-UV380](https://radiofoundry.org/radios/mduv380).
