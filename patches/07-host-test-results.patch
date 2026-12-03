@@ -64,3 +64,30 @@ diff --git a/tests/host/airSoftmodemTest.c b/tests/host/airSoftmodemTest.c
  				else
  					CHECK(f->dch[0] == 0x40 + cc - 3, "%s: fn%u data", t[i].what, cc);
  				for (unsigned b = 0; b < YSF_BLOCKS; b++)
+diff --git a/tests/host/beepReel.c b/tests/host/beepReel.c
+--- a/tests/host/beepReel.c
++++ b/tests/host/beepReel.c
+@@ -91,7 +91,7 @@
+ 	{ NULL, "timeout", "TX_DENY", false, false, 800 },
+ 	{ NULL, "pttup", NULL, false, true, 300 },
+ 	{ "Reply, permit before keying (radios with CAP_BEEP_NOT_ON_AIR)", "pttdown", "TX_PERMIT_SHORT", false, false, 600 },
+-	{ NULL, "pttup", NULL, false, true, 300 },
++	{ "DMR: local roger tone after releasing PTT", "pttup", "DMR_ROGER", false, false, 300 },
+ 	{ "Text message", "msg:9991234,Net_starts_in_5_min", NULL, false, false, 0 },
+ 	{ NULL, "back", NULL, false, false, 0 },
+ 	{ "DMR call alert", "alert:9991234", NULL, false, false, 0 },
+@@ -103,10 +103,10 @@
+ 	{ NULL, "fmrx", "SCAN_HOLD", false, false, 0 },
+ 	{ NULL, "fmrxend", NULL, false, true, 0 },
+ 	{ NULL, "back", NULL, false, false, 0 },
+-	{ "PTT while locked", "pttlocked:off", NULL, false, true, 0 },
+-	{ NULL, "long:quick", NULL, false, false, 0 },
+-	{ NULL, "ptt:500", NULL, false, false, 0 },
+-	{ NULL, "long:quick", NULL, false, false, 0 },
++	{ "PTT while locked", "long:back pttlocked:off", NULL, false, true, 0 },
++	{ NULL, "lockkey expect:locked=1", NULL, false, false, 0 },
++	{ NULL, "ptt:500 expect:pttblock=1", NULL, false, false, 0 },
++	{ NULL, "lockkey expect:locked=0", NULL, false, false, 0 },
+ 	{ "Back on the trunked system after its fallback channel", NULL, "SYSTEM_BACK", false, false, 0 },
+ 	{ "Emergency heard", "emergency:3105678", "EMERGENCY", false, false, 0 },
+ 	{ NULL, "back", NULL, false, false, 500 },
