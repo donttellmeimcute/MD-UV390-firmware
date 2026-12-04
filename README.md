@@ -26,7 +26,7 @@ Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 us
 
 La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
 
-En el MD-UV380 y el MD-UV390 se reportó señal de RX sin audio en NXDN, M17, YSF y D-STAR. El port envía el audio decodificado a la FIFO de tonos del HR_C6000 cuando recibe por la copia FM, que deja en silencio la reproducción I²S. El simulador comprueba las escrituras de PCM y el cierre de esta ruta antes de transmitir o cambiar de modo. Queda por confirmar en el radio que el altavoz reproduce la voz mientras sigue llegando señal.
+En el MD-UV380 y el MD-UV390 se reportó señal de RX sin audio en NXDN, M17, YSF y D-STAR. El port usa la FIFO del HR_C6000 para reproducir audio decodificado durante la copia FM. Una prueba en un TYT confirmó que volvió a oírse la voz, con cortes. El firmware ahora rellena la FIFO desde una tarea independiente, añade 8 ms de reserva y deja salir el audio pendiente al terminar la llamada. El simulador verifica la continuidad con decodificación irregular y el cierre de la ruta antes de transmitir o cambiar de modo. La fluidez de esta versión queda por medir en ambos radios.
 
 Después de compilar, ejecuta `make -C .build/firmware/tests/host -j4` para repetir las pruebas del simulador, incluidos los flujos de interfaz, los protocolos y el modelo del HR_C6000.
 
