@@ -20,6 +20,15 @@ Instala Git, Python 3, GNU Make y Arm GNU Toolchain 14.3.Rel1. Desde la raíz ej
 
 El programa prepara el código de DM32-nxdn-p25 en el commit `f72c12bdd51845379db373ddcb5a7e7f4395e67c`, conserva su revisión de RadioFoundry y aplica los cambios de este repositorio. `dist/` contiene los binarios, manifiestos, sumas SHA-256, procedencia y avisos de licencia. GitHub Actions publica las imágenes como artefactos de compilación. Ambas variantes se identifican como **Experimentales** en el flasher.
 
+## Ajustes de audio y pantalla
+
+Las dos variantes incluyen los ajustes compartidos de [DM32-nxdn-p25 `82dc0e33`](https://github.com/donttellmeimcute/DM32-nxdn-p25/commit/82dc0e338316430a7db650a18bfd5a26917e370d), aplicados sobre el port existente:
+
+- **Settings → Talk & listen → D-STAR TX tone:** `Normal`, `Low cut` y `Bright`. `Normal` conserva el procesamiento anterior. Los otros perfiles reducen graves y dan más presencia a la voz antes de codificarla, con protección de nivel. La selección se guarda y se toma al iniciar la siguiente transmisión D-STAR. La mejora percibida en un Icom requiere comparación con radios reales.
+- **Settings → Display → Theme → Black/orange:** fondo negro con letras y números naranja en Home y menús. Conserva los ajustes anteriores de color para cuando selecciones otro tema.
+
+Los ajustes conservan la disposición de los datos guardados. Los parches del audio recibido, las tablas de potencia, la calibración y los pines específicos de las versiones de 5 W y 10 W siguen aplicándose. `provenance.json` identifica tanto la base del port como el commit de los ajustes compartidos.
+
 ## Estado
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.

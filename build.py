@@ -16,12 +16,14 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".build"
 SOURCE_URL = "https://github.com/donttellmeimcute/DM32-nxdn-p25.git"
 SOURCE_COMMIT = "f72c12bdd51845379db373ddcb5a7e7f4395e67c"
+SHARED_ENHANCEMENTS_COMMIT = "82dc0e338316430a7db650a18bfd5a26917e370d"
 RFOUNDRY_COMMIT = "e89121e97a314f0ddd0475f848713ba10710d7db"
 BOARD = "mduv380"
 POWER_OPTIONS = ("5w", "10w")
 STM32_SUBMODULES = ("cmsis-core", "cmsis-device-f4", "stm32f4xx-hal-driver", "tinyusb")
 BUILD_FEATURES = {
     "CONFIG_DSTAR": "y",
+    "CONFIG_DSTAR_TX_EQ": "y",
     "CONFIG_M17": "y",
     "CONFIG_M17_HIFI_DEC": "n",
     "CONFIG_MDC1200": "y",
@@ -112,7 +114,8 @@ def main():
     shutil.copyfile(tree / "platform" / "stm32f4" / "THIRD_PARTY", notices / "STM32F4.txt")
     for name in ("codec2", "mbe"):
         shutil.copyfile(tree / "core" / name / "THIRD_PARTY", notices / f"{name}.txt")
-    provenance = {"port": commit, "dm32-nxdn-p25": SOURCE_COMMIT, "radiofoundry": RFOUNDRY_COMMIT,
+    provenance = {"port": commit, "dm32-nxdn-p25": SOURCE_COMMIT,
+                  "shared_enhancements": SHARED_ENHANCEMENTS_COMMIT, "radiofoundry": RFOUNDRY_COMMIT,
                   "arm_gcc": subprocess.check_output((compiler, "--version"), text=True).splitlines()[0],
                   "power": powers, "feature_overrides": BUILD_FEATURES, "radio_tested": False}
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
