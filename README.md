@@ -33,6 +33,12 @@ Los ajustes conservan la disposición de los datos guardados. Los parches del au
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
 
+### Corrección de transmisión DMR Tier III
+
+Las variantes de 5 W y 10 W incluyen la corrección compartida de acceso Tier III. Al recibir una asignación de canal, la voz y los datos esperan la sincronización de la red sin enviar una activación de repetidor Tier II. El sistema determina el timeslot y el ID de transmisión: las preferencias de slot de un contacto convencional no reemplazan la asignación, y un ID válido configurado para el sistema funciona aunque el ID general esté vacío. Un canal Tier III conserva la temporización de estación base aunque sus frecuencias RX y TX sean iguales.
+
+Las pruebas de regresión reproducen los fallos anteriores y verifican la espera de sincronización, el slot asignado, el ID del sistema y la transmisión de voz y datos. La falta real de sincronización sigue impidiendo transmitir; las comprobaciones de codeplug, autorización del sistema, calibración y límites de frecuencia siguen aplicándose. La confirmación por RF requiere un sistema Tier III y radios físicos.
+
 La compilación verifica el espacio de flash y RAM, analiza las pilas y comprueba que el binario cabe antes de los sectores del códec. Quedan pendientes las pruebas en radios físicos de 5 W y 10 W, incluida la validación de audio, GPS en versiones con módulo, potencia y modos digitales en VHF/UHF.
 
 En el MD-UV380 y el MD-UV390 se reportó señal de RX sin audio en NXDN, M17, YSF y D-STAR. El port usa la FIFO del HR_C6000 para reproducir audio decodificado durante la copia FM. Una prueba en un TYT confirmó que volvió a oírse la voz, con cortes. El firmware ahora rellena la FIFO desde una tarea independiente, añade 8 ms de reserva y deja salir el audio pendiente al terminar la llamada. El simulador verifica la continuidad con decodificación irregular y el cierre de la ruta antes de transmitir o cambiar de modo. La fluidez de esta versión queda por medir en ambos radios.
