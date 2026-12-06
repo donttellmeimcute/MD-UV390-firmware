@@ -1,0 +1,18 @@
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 6edf938..ffe034f 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -8484,6 +8484,13 @@ static void site_chunk(uint8_t *syms)
+ static p25_trunk_cfg_t stored_trunk;
+ static int trunk_loads;
+ static bool trunk_load_fails;
++// AUTO on a frequency with no saved site starts a passive, single-control-channel search.
++void p25_trunk_discover(uint32_t hz, p25_trunk_cfg_t *out)
++{
++	*out = (p25_trunk_cfg_t){ .ctl_count = 1, .ctl = { { .rx_hz = hz } }, .listen_only = true, .follow_all = true };
++	out->sys.cc_nac = P25_NAC_ANY;
++}
++
+ bool p25_trunk_load(uint16_t number, const channel_t *ch, p25_trunk_cfg_t *out)
+ {
+ 	if (ch->kind != CODEPLUG_KIND_P25_TRUNK || number != 3 || trunk_load_fails) {

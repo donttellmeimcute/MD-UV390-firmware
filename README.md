@@ -56,6 +56,12 @@ Las pruebas del controlador real con registros y pines simulados verifican ambas
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
 
+### Recepción P25 en la MD-UV390 Plus de 10 W
+
+El port usa el discriminador del HR_C6000 para recibir P25 Fase 1 en la Plus de 10 W, con o sin GPS. El demodulador de software recupera la temporización y los niveles de cada símbolo para el canal de control y la voz. Al volver a recepción o cambiar de frecuencia se descartan las muestras pendientes de la sintonía anterior. El cambio se aplica al seleccionar un canal P25 convencional o un sistema P25 troncalizado.
+
+En el [reporte original](https://github.com/RadioFoundry/RadioFoundry/issues/1001) la radio de 10 W seguía detectando sincronía después de perder la voz. Las pruebas con señal simulada cubren llamadas consecutivas, seguimiento de asignaciones y retorno al control. La reproducción por el altavoz de una Plus de 10 W queda pendiente de confirmación en el equipo.
+
 ### Corrección de transmisión DMR Tier III
 
 Las variantes de 5 W y 10 W incluyen la corrección compartida de acceso Tier III. Al recibir una asignación de canal, la voz y los datos esperan la sincronización de la red sin enviar una activación de repetidor Tier II. El sistema determina el timeslot y el ID de transmisión: las preferencias de slot de un contacto convencional no reemplazan la asignación, y un ID válido configurado para el sistema funciona aunque el ID general esté vacío. Un canal Tier III conserva la temporización de estación base aunque sus frecuencias RX y TX sean iguales.
