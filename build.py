@@ -83,7 +83,7 @@ def package_variant(tree, out, power, commit, git_time, jobs, env):
         "--bin", f"{build}/rfoundry_{BOARD}{suffix}.bin", "--out", out, cwd=tree, env=env)
     manifest = json.loads((out / f"rfoundry-{BOARD}{suffix}-uv390-{commit[:8]}.json").read_text())
     if (manifest["board"] != BOARD or manifest["build_options"]["POWER"] != power
-            or not {"MONITOR_SCAN", "CW"}.issubset(manifest["features"].split(","))):
+            or not {"MONITOR_SCAN", "CW", "P25_ADP"}.issubset(manifest["features"].split(","))):
         raise SystemExit(f"The {power} package is missing its standard signal tools or has the wrong board")
 
 

@@ -77,3 +77,7 @@ El port se distribuye bajo [GPL-3.0-or-later](LICENSE). Los parches procedentes 
 Respalda el codeplug con el CPS de TYT. Conserva el firmware original de la variante exacta para restaurar el radio. Las imágenes de este repositorio se empaquetan sin el códec propietario. Para instalar desde el firmware de fábrica con `rfoundry`, proporciona el archivo original compatible mediante `--stock`. Usa el binario y su manifiesto del mismo paquete, y selecciona explícitamente la potencia de la etiqueta con `--option POWER=5w` o `--option POWER=10w`. Entra en DFU manteniendo PTT y SK1 al encender.
 
 Consulta [las instrucciones de instalación de RadioFoundry](https://radiofoundry.org/docs/user/02-installing) y [la referencia de la familia MD-UV380](https://radiofoundry.org/radios/mduv380).
+
+### P25 ADP (ARC4-40)
+
+Las variantes de 5 W y 10 W permiten seleccionar una clave P25 ADP de diez dígitos hexadecimales en el CPS. El canal convencional transmite y recibe con esa clave y su ID. El seguidor troncalizado usa la clave para recepción.
