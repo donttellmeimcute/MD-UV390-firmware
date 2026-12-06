@@ -40,6 +40,18 @@ Desde el VFO, **Tools → Scan → Start scan** recorre todas las bandas de rece
 
 Estos límites corresponden a las ventanas de la [hoja de datos del AT1846S, tabla 5-1](https://file.elecfans.com/web1/M00/E4/B5/pIYBAGBIcWGAfo0qAAf9v-_4Cfg792.pdf#page=6). Este hardware no cubre continuamente 16–1120 MHz. La sensibilidad fuera de las bandas nominales depende de los filtros y la antena, y requiere validación en banco. El escaneo conserva el modo elegido al recorrer las bandas, y cancelarlo restaura la frecuencia, el modo y el desplazamiento TX iniciales. La transmisión mantiene sus límites de 136–174 y 400–480 MHz.
 
+### Frequency Scan y Morse de serie
+
+Las dos imágenes incluyen **Tools → Frequency Scan** (**Escaneo cercano** en español) y **Tools → Morse**. También aparecen en **Quick → Signals** y en la búsqueda T9 de Home; esta reconoce Frequency Scan, monitor, nearby, sweep, Morse, CW y practice.
+
+Frequency Scan busca señales con un barrido por pasos y un umbral RSSI, prueba los modos seleccionados y permite detenerse para escuchar o guardar un canal **RX Only**. **All RX bands** recorre las bandas activas de la tabla anterior; también puedes elegir una banda o limitar Desde / Hasta. La frecuencia mostrada es el punto de sintonía del barrido. No es un contador instantáneo de banda ancha ni mide distancia: reducir el rango acorta la espera entre visitas, y elevar el umbral puede omitir transmisores débiles aunque estén cerca.
+
+Mientras esta herramienta posee el receptor, el controlador bloquea la transmisión, incluidas las rutas FM, DMR, tonos, AFSK y escrituras de diagnóstico al RF/módem. No inicia la sesión si ya hay una transmisión activa o pendiente. Al salir, el núcleo restaura el canal anterior y libera el bloqueo.
+
+Morse ofrece **práctica por el altavoz**, decodificación de **envolventes RF con portadora manipulada** y envío explícito de tonos por **FM (F2A)**. La recepción por envolvente no decodifica un tono Morse dentro de una portadora FM continua. Al enviar, el micrófono queda silenciado, los espacios del texto conservan la portadora con el tono apagado, y siguen vigentes los límites de frecuencia, calibración, canal RX Only e inhibición de TX. Cancelar o pulsar PTT termina el envío; también se aplican sus límites de tiempo.
+
+Las pruebas del controlador real con registros y pines simulados verifican ambas potencias, el bloqueo RX y la manipulación de tonos sin abrir el micrófono antes de apagar el amplificador. Las pruebas del núcleo cubren decodificación, práctica y cancelación. La sensibilidad, el audio y la desviación RF siguen pendientes de medición en radios físicos. Para una compilación personalizada, `CONFIG_MONITOR_SCAN=n` y `CONFIG_CW=n` permiten retirar cada módulo por separado; `build.py` genera las imágenes estándar con ambos incluidos.
+
 ## Estado
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.

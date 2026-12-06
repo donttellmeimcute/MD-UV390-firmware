@@ -1,0 +1,1128 @@
+diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
+--- a/boards/dm32/config.mk
++++ b/boards/dm32/config.mk
+@@ -1,5 +1,8 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
++# Copyright (c) 2026 lyra XE1POC
++# The RF driver provides receive-only ownership and keyed FM tones.
++BOARD_MONITOR_CW := y
+ CONFIG_DIAG ?= n
+ # DM-32UV feature defaults (config/features.mk lists them all). 880 KB of code space before the codec slot, so RAM is
+ # the limit: 211,456 B below the codec's RAM window (boards/dm32/memory.ld, docs/spec/hardware-dm32.md 17.1), the
+diff --git a/boards/mduv380/config.mk b/boards/mduv380/config.mk
+--- a/boards/mduv380/config.mk
++++ b/boards/mduv380/config.mk
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
++# Copyright (c) 2026 lyra XE1POC
+ # MD-UV380 feature defaults (config/features.mk lists them all). 720 KB for code and read-only data: flash sectors 3-9;
+ # the codec sectors 10 and 11 are never linked into (boards/mduv380/memory.ld, docs/spec/codec-placement.md).
+ # 160x128 display, every row visible. The fault trace, the large font and LTO follow the platform
+@@ -12,6 +13,10 @@
+ # APRS receive takes the HR_C6000's FM receive audio from the I2S stream (docs/spec/aprs.md 5.3). The iGate (RF to
+ # APRS-IS through tools/aprs_gate.py, 1.9 KB) is off by default
+ CONFIG_APRS_IGATE ?= n
++# The shared RF driver provides receive-only ownership and keyed FM tones.
++BOARD_MONITOR_CW := y
++CONFIG_MONITOR_SCAN ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO))),y,n)
++CONFIG_CW ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO)),$(filter y,$(CONFIG_BEEP))),y,n)
+ MAXIMAL_VARS := LTO=1
+ # Left out of tools/ci.sh's maximal configuration: PPP stands in for the USB network adapter on UART-only radios
+ # (docs/spec/ppp.md), and this one has the adapter; the APRS iGate is off by default (above)
+diff --git a/boards/uv380_family/radio_uvf.c b/boards/uv380_family/radio_uvf.c
+--- a/boards/uv380_family/radio_uvf.c
++++ b/boards/uv380_family/radio_uvf.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
+ // UV380 family radio: AT1846S (I2C3) + HR_C6000 (bit-banged config SPI, voice SPI2) + RF path GPIOs + APC DAC +
+ // calibration. FM receive and transmit (docs/spec/hardware-dm1701.md 4-8, 12; docs/spec/modem-hrc6000.md 3, 8), and the
+ // RF side of DMR (modem-hrc6000.md 3.1, 4.3; hardware-dm1701.md 5.3, 6): set_mode(DMR) puts both chips in DMR and starts
+@@ -109,6 +110,19 @@
+ 	uint32_t rf_skipped, rf_unarmed, rf_rx_retries;
+ } r = { .rf_page = 0xFF };
+ 
++#if CONFIG_MONITOR_SCAN
++static bool monitor_rx_locked;
++#endif
++
++static bool monitor_tx_blocked(void)
++{
++#if CONFIG_MONITOR_SCAN
++	return __atomic_load_n(&monitor_rx_locked, __ATOMIC_ACQUIRE);
++#else
++	return false;
++#endif
++}
++
+ static I2C_HandleTypeDef i2c3;
+ static DAC_HandleTypeDef dac;
+ 
+@@ -293,6 +307,8 @@
+ 
+ static void apc_set(uint32_t value)
+ {
++	if (monitor_tx_blocked())
++		value = 0;
+ 	HAL_DAC_SetValue(&dac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, value > DAC_MAX ? DAC_MAX : value);
+ }
+ 
+@@ -440,7 +456,7 @@
+ // Key one burst: the AT1846S to DMR TX, then the PA
+ static bool rf_key(void)
+ {
+-	if (!r.dmr_armed) {
++	if (monitor_tx_blocked() || !r.dmr_armed) {
+ 		r.rf_unarmed++;
+ 		return false;
+ 	}
+@@ -511,6 +527,10 @@
+ // One key-up point (radio/pa_keyup.h). false: the PA didn't key, the rest of the burst's points are dropped
+ static bool key_point(uint8_t kind)
+ {
++	if (monitor_tx_blocked()) {
++		pa_off();
++		return false;
++	}
+ 	switch (kind) {
+ 	case PA_KEYUP_PT_BOOST:
+ 		r.key_apc = r.ku.boost;
+@@ -580,7 +600,7 @@
+ 		key_timer_stop();
+ 		return rf_to_rx();
+ 	}
+-	if (!r.dmr_armed) {
++	if (monitor_tx_blocked() || !r.dmr_armed) {
+ 		r.rf_unarmed++;
+ 		return false;
+ 	}
+@@ -892,7 +912,7 @@
+ 		inject_stop();
+ 		return true;
+ 	}
+-	if (!r.tx_on || r.mode != RADIO_MODE_FM || mode != AUDIO_TAP_VOICE) {
++	if (monitor_tx_blocked() || !r.tx_on || r.mode != RADIO_MODE_FM || mode != AUDIO_TAP_VOICE) {
+ 		return false;	// flat (0x34's processing off) isn't offered: the PWM path stops at the codec's 3.5 kHz
+ 	}
+ 	uint8_t e0;
+@@ -993,6 +1013,8 @@
+ // switched straight to TX, APC drive, then PA enable 1, band select, PA enable 2
+ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_tone)
+ {
++	if (monitor_tx_blocked())
++		return false;
+ 	const band_t *band = find_band(hz);
+ 	if (band == NULL || !band->tx) {
+ 		return false;
+@@ -1107,7 +1129,7 @@
+ 
+ static bool tx_drive(uint16_t drive)
+ {
+-	if (drive > DAC_MAX) {
++	if (drive > DAC_MAX || (drive != 0u && monitor_tx_blocked())) {
+ 		return false;
+ 	}
+ 	drive_override = drive;
+@@ -1184,7 +1206,7 @@
+ // mode tables
+ static bool tone_start(uint16_t hz, uint16_t high, uint16_t dev)
+ {
+-	if (!r.tx_on || r.mode != RADIO_MODE_FM) {
++	if (monitor_tx_blocked() || !r.tx_on || r.mode != RADIO_MODE_FM) {
+ 		return false;
+ 	}
+ 	if (hz != 0) {
+@@ -1242,7 +1264,7 @@
+ // stays muted, so the gaps are silent. Unverified on the bench, like tx_tone
+ static bool tx_tone_key(bool down)
+ {
+-	if (!r.tx_on || r.mode != RADIO_MODE_FM || r.tone_hz == 0) {
++	if (monitor_tx_blocked() || !r.tx_on || r.mode != RADIO_MODE_FM || r.tone_hz == 0) {
+ 		return false;
+ 	}
+ 	uint16_t dev = down ? TONE_DEV : 0x00u;
+@@ -1301,6 +1323,26 @@
+ 		rx(r.rx_hz, r.rx_bw, &tone);
+ 	}
+ }
++
++#if CONFIG_MONITOR_SCAN
++// The radio task takes this lock before it hands RX to Frequency Scan. Mask the modem and key timer interrupts
++// while checking their pending work: a refused take must leave an existing transmission untouched.
++static bool monitor_rx_only(bool on)
++{
++	taskENTER_CRITICAL();
++	if (on && (r.tx_on || r.dmr_armed || r.rf_key_pending || r.afsk || stm32_hrc_dmr_tx_active())) {
++		taskEXIT_CRITICAL();
++		return false;
++	}
++	__atomic_store_n(&monitor_rx_locked, on, __ATOMIC_RELEASE);
++	if (on) {
++		key_timer_stop();
++		pa_off();
++	}
++	taskEXIT_CRITICAL();
++	return true;
++}
++#endif
+ 
+ const hal_radio_t uvf_radio = {
+ 	.init = init,
+@@ -1326,6 +1368,10 @@
+ #endif
+ 	.tx_drive_level = tx_drive_level,
+ 	.tx_drive = tx_drive,
++#if CONFIG_MONITOR_SCAN
++	.monitor_rx_only = monitor_rx_only,
++	.monitor_tx_blocked = monitor_tx_blocked,
++#endif
+ };
+ 
+ void uvf_radio_diag(uvf_radio_diag_t *d)
+@@ -1343,6 +1389,8 @@
+ // init, so the page select is a no-op; each HR_C6000 access is one masked transaction
+ bool uvf_chip_reg(uint8_t chip, uint8_t page, uint8_t reg, uint32_t *val, bool write)
+ {
++	if (write && monitor_tx_blocked())
++		return false;
+ 	if (chip == 0 && page == 0 && reg < 0x7Fu && (!write || *val <= 0xFFFFu)) {
+ 		uint16_t v = (uint16_t)*val;
+ 		bool ok = (!write || at1846s_write_force(&r.rf, 0, reg, v)) && at1846s_read(&r.rf, 0, reg, &v);
+@@ -1364,6 +1412,8 @@
+ // under the driver's feet, which is what the probe is for
+ bool uvf_modem_reg(uint8_t page, uint8_t reg, uint8_t *val, bool write)
+ {
++	if (write && monitor_tx_blocked())
++		return false;
+ 	return write ? hrc_write(&r.modem, page, reg, *val) : hrc_read(&r.modem, page, reg, val);
+ }
+ 
+@@ -1371,6 +1421,8 @@
+ // millisecond at a time
+ bool uvf_modem_ram(uint8_t page, uint16_t addr, uint8_t *buf, uint16_t len, bool write)
+ {
++	if (write && monitor_tx_blocked())
++		return false;
+ 	bool ok = true;
+ 	while (ok && len > 0) {
+ 		uint16_t n = len > 64u ? 64u : len;
+@@ -1386,6 +1438,8 @@
+ // not through the voice port as the vocoder's frames do
+ bool uvf_modem_burst(uint8_t page, uint8_t reg, const uint8_t *buf, uint16_t len)
+ {
++	if (monitor_tx_blocked())
++		return false;
+ 	return hrc_write_burst(&r.modem, page, reg, buf, len);
+ }
+ #endif
+diff --git a/boards/uv380_family/tests/host.mk b/boards/uv380_family/tests/host.mk
+--- a/boards/uv380_family/tests/host.mk
++++ b/boards/uv380_family/tests/host.mk
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
++# Copyright (c) 2026 lyra XE1POC
+ # The UV380 family's host tests, included by tests/host/Makefile and run from there. HERE is this directory, read while
+ # the file is included; recipes use $< (the test, first) and $^ instead, which keep the paths they were given
+ HERE := $(dir $(lastword $(MAKEFILE_LIST)))
+@@ -20,3 +21,26 @@
+ 	./calibrationTest
+ 	./calibrationTestMduv380
+ 	./backlightTest
++
++# Actual RF driver, pin map and chip register sequences behind a simulated bus and PA.
++UVF_TOOLS_SRC := $(HERE)radioToolsTest.c $(ROOT)/drivers/rf/at1846s/at1846s.c \
++	$(ROOT)/drivers/rf/subaudio/subaudio.c $(ROOT)/drivers/modem/hrc6000/hrc6000.c \
++	$(ROOT)/drivers/modem/hrc_common/hrc.c $(ROOT)/drivers/modem/hrc_common/hrc6000_dmr.c $(CORE)/radio/pa_keyup.c
++UVF_TOOLS_DEPS := $(HERE)../radio_uvf.c $(HERE)../uvf.h $(HERE)../pins.h $(wildcard $(HERE)stub/*.h)
++UVF_TOOLS_FLAGS := -I$(HERE)stub -I$(ROOT)/hal -I$(ROOT)/platform/stm32f4 -Wshadow \
++	-ffunction-sections -fdata-sections -Wl,--gc-sections \
++	-DCONFIG_DMR=1 -DCONFIG_AIR=0 -DCONFIG_DTMF=0 -DCONFIG_NET_USRP=0 \
++	-DCONFIG_REF_TRIM=0 -DCONFIG_APRS_AFSK=1 -DCONFIG_AUDIO_PROBE=1
++
++TESTS += uvfRadioToolsTest uvfRadioToolsTest10w uvfRadioToolsTestOff
++uvfRadioToolsTest: $(UVF_TOOLS_SRC) $(UVF_TOOLS_DEPS)
++	$(CC) $(CFLAGS) $(UVF_TOOLS_FLAGS) -DCONFIG_MONITOR_SCAN=1 -DCONFIG_CW=1 -o $@ $(UVF_TOOLS_SRC)
++uvfRadioToolsTest10w: $(UVF_TOOLS_SRC) $(UVF_TOOLS_DEPS)
++	$(CC) $(CFLAGS) $(UVF_TOOLS_FLAGS) -DRFOUNDRY_POWER_10W=1 -DCONFIG_MONITOR_SCAN=1 -DCONFIG_CW=1 -o $@ $(UVF_TOOLS_SRC)
++uvfRadioToolsTestOff: $(UVF_TOOLS_SRC) $(UVF_TOOLS_DEPS)
++	$(CC) $(CFLAGS) $(UVF_TOOLS_FLAGS) -DCONFIG_MONITOR_SCAN=0 -DCONFIG_CW=0 -o $@ $(UVF_TOOLS_SRC)
++
++run-boards:: uvfRadioToolsTest uvfRadioToolsTest10w uvfRadioToolsTestOff
++	./uvfRadioToolsTest
++	./uvfRadioToolsTest10w
++	./uvfRadioToolsTestOff
+diff --git a/boards/uv380_family/tests/radioToolsTest.c b/boards/uv380_family/tests/radioToolsTest.c
+new file mode 100644
+--- /dev/null
++++ b/boards/uv380_family/tests/radioToolsTest.c
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
++// Exercise the shared RF driver's actual PA, bus, tone and interrupt paths against fake hardware.
++#include <stdio.h>
++#include <string.h>
++#include "config.h"
++
++static unsigned checks, failures;
++#define CHECK(x) do { checks++; if (!(x)) { printf("FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
++
++#include "../radio_uvf.c"
++
++GPIO_TypeDef uvf_test_ports[5];
++SPI_TypeDef uvf_test_spi;
++TIM_TypeDef uvf_test_timer;
++unsigned uvf_test_isr, uvf_test_critical;
++static uint16_t rf_regs[2][128];
++static uint8_t rf_page, modem_regs[8][256];
++static unsigned rf_writes, modem_writes, dac_writes, mic_live_while_keyed;
++static uint32_t dac_value, clock_ms;
++static bool engine_tx;
++
++static const band_t bands[] = {
++	{ .lo_hz = 136000000, .hi_hz = 174000000, .tx = true },
++	{ .lo_hz = 400000000, .hi_hz = 480000000, .tx = true },
++};
++const board_t board = { .bands = bands, .band_count = 2, .power_count = 3, .radio = &uvf_radio };
++const uvf_variant_t uvf_variant = { .frac = { {250, 500, 750, 900}, {250, 500, 750, 900} } };
++
++void stm32_pin_write(GPIO_TypeDef *p, uint16_t mask, bool level)
++{
++	if (level) p->level |= mask; else p->level &= ~mask;
++}
++bool stm32_pin_read(GPIO_TypeDef *p, uint16_t mask) { return (p->level & mask) != 0; }
++void stm32_pin_out(GPIO_TypeDef *p, uint16_t mask, bool level, bool drain) { stm32_pin_write(p, mask, level); }
++void HAL_DAC_SetValue(DAC_HandleTypeDef *h, uint32_t ch, uint32_t align, uint32_t value)
++{
++	dac_value = value;
++	dac_writes++;
++}
++HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h, uint16_t addr, uint16_t reg,
++	uint16_t size, uint8_t *data, uint16_t len, uint32_t timeout)
++{
++	CHECK(addr == AT1846S_I2C_ADDR << 1 && len == 2 && reg < 128);
++	uint16_t value = (uint16_t)((data[0] << 8) | data[1]);
++	if (reg == 0x7F) rf_page = (uint8_t)(value & 1u);
++	else rf_regs[rf_page][reg] = value;
++	rf_writes++;
++	return HAL_OK;
++}
++HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t addr, uint16_t reg,
++	uint16_t size, uint8_t *data, uint16_t len, uint32_t timeout)
++{
++	CHECK(addr == AT1846S_I2C_ADDR << 1 && len == 2 && reg < 128);
++	uint16_t value = rf_regs[rf_page][reg];
++	data[0] = (uint8_t)(value >> 8); data[1] = (uint8_t)value;
++	return HAL_OK;
++}
++static bool modem_transfer(void *ctx, const uint8_t *hdr, uint8_t hdr_len,
++	const uint8_t *tx_data, uint8_t *rx_data, uint16_t len)
++{
++	uint8_t page = hdr[0] & 7u, reg = hdr[1];
++	for (unsigned i = 0; i < len; i++) {
++		if (rx_data) rx_data[i] = modem_regs[page][(uint8_t)(reg + i)];
++		if (tx_data) {
++			modem_regs[page][(uint8_t)(reg + i)] = tx_data[i];
++			modem_writes++;
++			if (page == 4 && reg + i == 0xE0 && (tx_data[i] & 0x40u) &&
++			    (PIN_READ(PIN_PA_EN1) || PIN_READ(PIN_PA_EN2)))
++				mic_live_while_keyed++;
++		}
++	}
++	return true;
++}
++static const hrc_bus_t fake_modem_bus = { .transfer = modem_transfer };
++void stm32_hrc_bus_init(const stm32_hrc_bus_cfg_t *cfg, hrc_bus_t *bus) { *bus = fake_modem_bus; }
++void hal_delay_ms(uint32_t ms) { clock_ms += ms; }
++void hal_delay_us(uint32_t us) { }
++uint32_t hal_millis(void) { return clock_ms; }
++void stm32_hrc_dmr_init(hrc_t *modem, const stm32_hrc_dmr_board_t *b) { }
++void stm32_hrc_dmr_enter(void) { }
++void stm32_hrc_dmr_leave(void) { engine_tx = false; }
++void stm32_hrc_dmr_rx_restart(void) { }
++bool stm32_hrc_dmr_tx_end(void) { return false; }
++bool stm32_hrc_dmr_tx_active(void) { return engine_tx; }
++bool stm32_hrc_dmr_tx_continuous(void) { return false; }
++bool stm32_hrc_dmr_bs_boundary_us(uint32_t *us) { return false; }
++void stm32_hrc_dmr_tx_drop(void) { engine_tx = false; }
++bool uvf_cal_load(void) { return true; }
++bool uvf_cal_at(uint32_t hz, uvf_cal_point_t *out)
++{
++	*out = (uvf_cal_point_t){ .valid = true, .power_dac = {500, 1000, 1500, 2000},
++		.fm_i = 64, .fm_q = 64, .dmr_i = 64, .dmr_q = 64 };
++	return true;
++}
++int32_t uvf_dmr_rx_offset_hz(uint32_t hz) { return 0; }
++int8_t uvf_ref_trimmed(int8_t offset, int32_t ppb) { return offset; }
++bool uvf_direct_tx_ref(uint32_t hz, int8_t offset, int32_t rx_offset, int8_t *out) { return false; }
++
++static bool pa_is_off(void)
++{
++	return !PIN_READ(PIN_PA_EN1) && !PIN_READ(PIN_PA_EN2) && dac_value == 0;
++}
++
++static void setup(void)
++{
++	memset(&r, 0, sizeof r);
++	memset(uvf_test_ports, 0, sizeof uvf_test_ports);
++	memset(&uvf_test_timer, 0, sizeof uvf_test_timer);
++	memset(rf_regs, 0, sizeof rf_regs);
++	memset(modem_regs, 0, sizeof modem_regs);
++	rf_page = 0;
++	uvf_test_isr = uvf_test_critical = 0;
++	rf_writes = modem_writes = dac_writes = mic_live_while_keyed = 0;
++	engine_tx = false;
++	dac_value = 0;
++#if CONFIG_MONITOR_SCAN
++	if (uvf_radio.monitor_rx_only != NULL)
++		CHECK(uvf_radio.monitor_rx_only(false));
++#endif
++	at1846s_attach(&r.rf, &rf_bus);
++	hrc6000_attach(&r.modem, &fake_modem_bus);
++	pa_keyup_init(&keyup_cfg, KEYUP_MAX_AHEAD_US, DAC_MAX);
++	r.mode = RADIO_MODE_FM;
++	CHECK(uvf_radio.rx(145500000u, RADIO_BW_12K5, NULL));
++}
++
++static void test_morse_transport(void)
++{
++	setup();
++	CHECK(uvf_radio.tx(145500000u, RADIO_BW_12K5, 1, NULL));
++	CHECK(!pa_is_off() && PIN_READ(PIN_PA_EN1) && PIN_READ(PIN_PA_EN2));
++	CHECK(uvf_radio.tx_tone(650));
++	CHECK(rf_regs[0][0x35] == 6500u && (rf_regs[0][0x3A] & 0x7000u) == 0x1000u);
++	CHECK((modem_regs[4][0xE0] & 0x40u) == 0);
++	CHECK(uvf_radio.tx_tone_key(false));
++	CHECK((rf_regs[0][0x59] & 0xFFC0u) == 0 && (modem_regs[4][0xE0] & 0x40u) == 0);
++	CHECK(uvf_radio.tx_tone_key(true));
++	CHECK((rf_regs[0][0x59] & 0xFFC0u) != 0 && (modem_regs[4][0xE0] & 0x40u) == 0);
++	mic_live_while_keyed = 0;
++	uvf_radio.tx_off();
++	CHECK(pa_is_off() && r.tone_hz == 0 && !r.tx_on && mic_live_while_keyed == 0);
++	CHECK(!uvf_radio.tx_tone_key(true));
++}
++
++static void test_dmr_transport(void)
++{
++	setup();
++	uvf_radio.set_mode(RADIO_MODE_DMR);
++	CHECK(uvf_radio.rx(446100000u, RADIO_BW_12K5, NULL));
++	CHECK(uvf_radio.tx(446100000u, RADIO_BW_12K5, 1, NULL));
++	CHECK(r.dmr_armed && r.tx_on && pa_is_off());
++	uvf_test_isr = 1;
++	CHECK(uvf_rf_dmr_switch(true) && r.rf_key_pending);
++	TIM7_IRQHandler();
++	CHECK(PIN_READ(PIN_PA_EN1) && PIN_READ(PIN_PA_EN2) && PIN_READ(PIN_PA_BAND) && dac_value != 0);
++	CHECK(!PIN_READ(PIN_LCD_BACKLIGHT));
++	TIM7_IRQHandler();
++	CHECK(pa_is_off() && !r.rf_key_pending);
++	CHECK(uvf_rf_dmr_switch(false));
++	uvf_test_isr = 0;
++	uvf_radio.tx_off();
++	CHECK(pa_is_off() && !r.dmr_armed && !r.tx_on);
++}
++
++#if CONFIG_MONITOR_SCAN
++static void test_busy_acquire(void)
++{
++	for (unsigned busy = 0; busy < 5; busy++) {
++		setup();
++		r.tx_on = busy == 0; r.dmr_armed = busy == 1; r.rf_key_pending = busy == 2;
++		r.afsk = busy == 3; engine_tx = busy == 4;
++		PIN_WRITE(PIN_PA_EN1, true); PIN_WRITE(PIN_PA_EN2, true); apc_set(500);
++		unsigned writes = dac_writes;
++		CHECK(!uvf_radio.monitor_rx_only(true));
++		CHECK(!uvf_radio.monitor_tx_blocked() && uvf_test_critical == 0);
++		CHECK(PIN_READ(PIN_PA_EN1) && PIN_READ(PIN_PA_EN2) && dac_value == 500 && dac_writes == writes);
++	}
++}
++
++static void test_rx_owner(void)
++{
++	setup();
++	CHECK(uvf_radio.monitor_rx_only != NULL && uvf_radio.monitor_tx_blocked != NULL);
++	CHECK(uvf_radio.monitor_rx_only(true));
++	CHECK(uvf_radio.monitor_tx_blocked() && pa_is_off() && uvf_test_critical == 0);
++	CHECK(uvf_radio.rx(446100000u, RADIO_BW_12K5, NULL));
++	rf_regs[0][0x1B] = 0x6410; rf_regs[0][0x1C] = AT1846S_FLAG_SQ;
++	radio_status_t st;
++	uvf_radio.status(&st);
++	CHECK(st.carrier && st.rssi_dbm < 0);
++	unsigned writes = rf_writes;
++	CHECK(!uvf_radio.tx(446100000u, RADIO_BW_12K5, 1, NULL));
++	CHECK(rf_writes == writes && pa_is_off());
++	CHECK(!uvf_radio.tx_drive(500));
++	apc_set(1000);
++	CHECK(pa_is_off());
++	// Stale queued DMR work must not bypass the physical owner's lock, even if software flags were retained.
++	r.dmr_armed = true; r.dmr_drive = 1000; r.key_apc = 1000;
++	CHECK(!uvf_rf_dmr_switch(true) && !rf_key() && !key_point(PA_KEYUP_PT_BOOST));
++	r.rf_key_pending = true; r.key_i = 0; r.key_ns = 1; r.key_st[0].end = 1;
++	r.key_pt[0].kind = PA_KEYUP_PT_PA;
++	uvf_test_isr = 1; TIM7_IRQHandler(); uvf_test_isr = 0;
++	CHECK(!r.rf_key_pending && !TIM7->CR1 && pa_is_off());
++	r.dmr_armed = false;
++	// The diagnostic write doors are closed; reads and the receiver remain usable.
++	uint32_t value = 0xFFFF;
++	writes = rf_writes;
++	CHECK(!uvf_chip_reg(0, 0, 0x30, &value, true) && rf_writes == writes);
++	CHECK(uvf_chip_reg(0, 0, 0x1B, &value, false) && value == 0x6410);
++	CHECK(!uvf_chip_reg(1, HRC_PAGE_SYS, 0x10, &value, true));
++#if CONFIG_AUDIO_PROBE
++	uint8_t byte = 0;
++	CHECK(!uvf_modem_reg(HRC_PAGE_SYS, 0x10, &byte, true));
++	CHECK(uvf_modem_reg(HRC_PAGE_SYS, 0x10, &byte, false));
++	CHECK(!uvf_modem_ram(2, 0, &byte, 1, true));
++	CHECK(!uvf_modem_burst(3, 0, &byte, 1));
++#endif
++	r.tx_on = true; r.mode = RADIO_MODE_FM; r.tone_hz = 650;
++	CHECK(!uvf_radio.tx_tone(650) && !uvf_radio.tx_tone_key(true));
++#if CONFIG_APRS_AFSK
++	CHECK(!uvf_afsk_begin(1200, 50));
++#endif
++	r.tx_on = false; r.tone_hz = 0;
++	CHECK(pa_is_off());
++	CHECK(uvf_radio.monitor_rx_only(false) && !uvf_radio.monitor_tx_blocked());
++	CHECK(uvf_radio.tx(446100000u, RADIO_BW_12K5, 1, NULL));
++	uvf_radio.tx_off();
++	CHECK(pa_is_off());
++}
++#endif
++
++int main(void)
++{
++	test_morse_transport();
++	test_dmr_transport();
++#if CONFIG_MONITOR_SCAN
++	CHECK(uvf_radio.monitor_rx_only != NULL && uvf_radio.monitor_tx_blocked != NULL);
++	if (uvf_radio.monitor_rx_only != NULL && uvf_radio.monitor_tx_blocked != NULL) {
++		test_busy_acquire();
++		test_rx_owner();
++	}
++#endif
++	printf("# uvfRadioToolsTest: %u checks, %s\n", checks, failures ? "FAILED" : "PASSED");
++	return failures != 0;
++}
+diff --git a/boards/uv380_family/tests/stub/FreeRTOS.h b/boards/uv380_family/tests/stub/FreeRTOS.h
+new file mode 100644
+--- /dev/null
++++ b/boards/uv380_family/tests/stub/FreeRTOS.h
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
++#ifndef UVF_TEST_FREERTOS_H
++#define UVF_TEST_FREERTOS_H
++#include <stdint.h>
++#define portMAX_DELAY UINT32_MAX
++#define configASSERT(x) CHECK(x)
++#endif
+diff --git a/boards/uv380_family/tests/stub/platform.h b/boards/uv380_family/tests/stub/platform.h
+new file mode 100644
+--- /dev/null
++++ b/boards/uv380_family/tests/stub/platform.h
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
++// GPIO, timer, I2C and DAC stand-ins for the real shared RF driver and pin map.
++#ifndef UVF_TEST_PLATFORM_H
++#define UVF_TEST_PLATFORM_H
++#include <stdint.h>
++#include <stdbool.h>
++
++typedef struct { uint32_t level; } GPIO_TypeDef;
++typedef struct { uint32_t unused; } SPI_TypeDef;
++typedef struct { uint32_t CR1, PSC, ARR, EGR, SR, DIER, CNT; } TIM_TypeDef;
++typedef struct {
++	void *Instance;
++	struct { uint32_t ClockSpeed, DutyCycle, OwnAddress1, AddressingMode, DualAddressMode,
++		OwnAddress2, GeneralCallMode, NoStretchMode; } Init;
++} I2C_HandleTypeDef;
++typedef struct { void *Instance; } DAC_HandleTypeDef;
++typedef struct { uint32_t DAC_Trigger, DAC_OutputBuffer; } DAC_ChannelConfTypeDef;
++typedef int HAL_StatusTypeDef;
++extern GPIO_TypeDef uvf_test_ports[5];
++extern SPI_TypeDef uvf_test_spi;
++extern TIM_TypeDef uvf_test_timer;
++extern unsigned uvf_test_isr;
++#define GPIOA (&uvf_test_ports[0])
++#define GPIOB (&uvf_test_ports[1])
++#define GPIOC (&uvf_test_ports[2])
++#define GPIOD (&uvf_test_ports[3])
++#define GPIOE (&uvf_test_ports[4])
++#define GPIO_PIN_0 (1u << 0)
++#define GPIO_PIN_1 (1u << 1)
++#define GPIO_PIN_2 (1u << 2)
++#define GPIO_PIN_3 (1u << 3)
++#define GPIO_PIN_4 (1u << 4)
++#define GPIO_PIN_5 (1u << 5)
++#define GPIO_PIN_6 (1u << 6)
++#define GPIO_PIN_7 (1u << 7)
++#define GPIO_PIN_8 (1u << 8)
++#define GPIO_PIN_9 (1u << 9)
++#define GPIO_PIN_10 (1u << 10)
++#define GPIO_PIN_11 (1u << 11)
++#define GPIO_PIN_12 (1u << 12)
++#define GPIO_PIN_13 (1u << 13)
++#define GPIO_PIN_14 (1u << 14)
++#define GPIO_PIN_15 (1u << 15)
++#define GPIO_AF4_I2C3 4
++#define GPIO_AF5_SPI2 5
++#define GPIO_PULLUP 1
++#define GPIO_NOPULL 0
++#define SPI2 (&uvf_test_spi)
++#define TIM7 (&uvf_test_timer)
++#define I2C3 ((void *)3)
++#define DAC1 ((void *)1)
++#define TIM7_IRQn 55
++#define TIM_EGR_UG 1u
++#define TIM_DIER_UIE 1u
++#define TIM_CR1_CEN 1u
++#define I2C_DUTYCYCLE_2 0
++#define I2C_ADDRESSINGMODE_7BIT 0
++#define I2C_DUALADDRESS_DISABLE 0
++#define I2C_GENERALCALL_DISABLE 0
++#define I2C_NOSTRETCH_DISABLE 0
++#define I2C_MEMADD_SIZE_8BIT 1
++#define HAL_I2C_STATE_READY 0
++#define HAL_OK 0
++#define DAC_TRIGGER_NONE 0
++#define DAC_OUTPUTBUFFER_ENABLE 1
++#define DAC_CHANNEL_1 1
++#define DAC_ALIGN_12B_R 0
++#define __HAL_RCC_DAC_CLK_ENABLE() ((void)0)
++#define __HAL_RCC_I2C3_CLK_ENABLE() ((void)0)
++#define __HAL_RCC_TIM7_CLK_ENABLE() ((void)0)
++#define __DMB() ((void)0)
++#define __get_IPSR() uvf_test_isr
++
++void stm32_pin_write(GPIO_TypeDef *port, uint16_t pins, bool level);
++bool stm32_pin_read(GPIO_TypeDef *port, uint16_t pins);
++void stm32_pin_out(GPIO_TypeDef *port, uint16_t pins, bool level, bool drain);
++static inline void stm32_pin_in(GPIO_TypeDef *p, uint16_t n, uint32_t pull) { }
++static inline void stm32_pin_af(GPIO_TypeDef *p, uint16_t n, uint8_t af, bool drain, uint32_t pull) { }
++static inline void stm32_pin_analog(GPIO_TypeDef *p, uint16_t n) { }
++static inline int HAL_I2C_GetState(I2C_HandleTypeDef *h) { return HAL_I2C_STATE_READY; }
++static inline void HAL_I2C_Init(I2C_HandleTypeDef *h) { }
++static inline void HAL_I2C_DeInit(I2C_HandleTypeDef *h) { }
++HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h, uint16_t addr, uint16_t reg,
++	uint16_t reg_size, uint8_t *data, uint16_t len, uint32_t timeout);
++HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h, uint16_t addr, uint16_t reg,
++	uint16_t reg_size, uint8_t *data, uint16_t len, uint32_t timeout);
++static inline void HAL_DAC_Init(DAC_HandleTypeDef *h) { }
++static inline void HAL_DAC_ConfigChannel(DAC_HandleTypeDef *h, DAC_ChannelConfTypeDef *c, uint32_t ch) { }
++static inline void HAL_DAC_Start(DAC_HandleTypeDef *h, uint32_t ch) { }
++void HAL_DAC_SetValue(DAC_HandleTypeDef *h, uint32_t ch, uint32_t align, uint32_t value);
++static inline uint32_t HAL_RCC_GetPCLK1Freq(void) { return 36000000u; }
++static inline void HAL_NVIC_SetPriority(int irq, uint32_t preempt, uint32_t sub) { }
++static inline void HAL_NVIC_EnableIRQ(int irq) { }
++#endif
+diff --git a/boards/uv380_family/tests/stub/semphr.h b/boards/uv380_family/tests/stub/semphr.h
+new file mode 100644
+--- /dev/null
++++ b/boards/uv380_family/tests/stub/semphr.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
++#ifndef UVF_TEST_SEMPHR_H
++#define UVF_TEST_SEMPHR_H
++#include <stdint.h>
++typedef void *SemaphoreHandle_t;
++static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
++static inline int xSemaphoreTake(SemaphoreHandle_t s, uint32_t ticks) { return 1; }
++static inline int xSemaphoreGive(SemaphoreHandle_t s) { return 1; }
++#endif
+diff --git a/boards/uv380_family/tests/stub/task.h b/boards/uv380_family/tests/stub/task.h
+new file mode 100644
+--- /dev/null
++++ b/boards/uv380_family/tests/stub/task.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC
++#ifndef UVF_TEST_TASK_H
++#define UVF_TEST_TASK_H
++extern unsigned uvf_test_critical;
++#define taskSCHEDULER_RUNNING 1
++static inline int xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
++#define taskENTER_CRITICAL() (++uvf_test_critical)
++#define taskEXIT_CRITICAL() (--uvf_test_critical)
++#endif
+diff --git a/config/features.mk b/config/features.mk
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -418,12 +418,12 @@
+ # The MMDVM hotspot as an M17 modem (CONFIG_HOTSPOT_M17, set with the derived switches above)
+ FEATURES += HOTSPOT_M17
+ 
+-# Experimental RX-only frequency sweep using DM32's FD6818.
++# Receive-only frequency search on boards with an RF transmit interlock.
+ CONFIG_MONITOR_SCAN ?= n
+-# Experimental carrier-envelope Morse reception and local practice.
++# Carrier-envelope Morse reception, local practice, and FM tone keying.
+ CONFIG_CW ?= n
+-ifneq ($(BOARD),dm32)
+-BOARD_UNSUPPORTED += MONITOR_SCAN CW
++ifneq ($(BOARD_MONITOR_CW),y)
++BOARD_NOT_WRITTEN += MONITOR_SCAN CW
+ # The registry runs Make for every board and inherits the target's flag assignments.
+ override CONFIG_MONITOR_SCAN := n
+ override CONFIG_CW := n
+diff --git a/core/config.h b/core/config.h
+--- a/core/config.h
++++ b/core/config.h
+@@ -232,6 +232,13 @@
+ #ifndef CONFIG_SCAN
+ #define CONFIG_SCAN			1
+ #endif
++// Optional signal tools require a board RF backend; generic host builds opt in explicitly.
++#ifndef CONFIG_MONITOR_SCAN
++#define CONFIG_MONITOR_SCAN		0
++#endif
++#ifndef CONFIG_CW
++#define CONFIG_CW			0
++#endif
+ #ifndef CONFIG_DUAL_WATCH
+ #define CONFIG_DUAL_WATCH		CONFIG_SCAN
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Español (es; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1489,6 +1488,16 @@
+ msgstr "Ajustes"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Escaneo cercano"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -3934,16 +3943,6 @@
+ msgstr "Gráfica RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Escaneo cercano"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Doble escucha"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Français (fr; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1489,6 +1488,16 @@
+ msgstr "Paramètres"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Recherche fréq."
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -3934,16 +3943,6 @@
+ msgstr "Courbe RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Balayage de proximité"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Double écoute"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Italiano (it; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1489,6 +1488,16 @@
+ msgstr "Impostazioni"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Scansione freq."
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -3934,16 +3943,6 @@
+ msgstr "Grafico RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Scansione vicina"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Doppio ascolto"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in 中文 (zh; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1491,6 +1490,16 @@
+ msgstr "设置"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "频率扫描"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "漫游"
+@@ -3936,16 +3945,6 @@
+ msgstr "RSSI 信号"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "近距离扫描"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "双守候"
+diff --git a/core/ui/ui_find.c b/core/ui/ui_find.c
+--- a/core/ui/ui_find.c
++++ b/core/ui/ui_find.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Find (information-architecture.md 6, task-flows.md 1, 3, 5): digits typed on Home search everything at once.
+ // The keys are read both as a number and as T9 letters (2 = abc ... 9 = wxyz), matched against the start of each
+ // word. Order of the results:
+@@ -39,6 +40,12 @@
+ 	{ TRN(TITLE_RECENT, "Recent"), NULL, SCR_RECENT }, { TRN(TITLE_CHANNELS, "Channels"), NULL, SCR_ZONES },
+ 		{ TRN(TITLE_TOOLS, "Tools"), NULL, SCR_TOOLS },
+ 	{ TRN(TITLE_SETTINGS, "Settings"), NULL, SCR_SETTINGS },
++#if CONFIG_MONITOR_SCAN
++	{ TRN(MSCAN_TITLE, "Frequency Scan"), "monitor nearby signal sweep scan", SCR_MONITOR_SCAN },
++#endif
++#if CONFIG_CW
++	{ TRN(MORSE_TOOL_TITLE, "Morse"), "cw telegraph practice", SCR_MORSE },
++#endif
+ 	{ TRX(WORD_VFO, "VFO"), NULL, SCR_ZONES },
+ #if CONFIG_DMR_ROAMING
+ 	{ TRN(TITLE_ROAMING, "Roaming"), "roam site survey beacon interval length wake probe lock", SCR_ROAM },
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -7577,7 +7577,7 @@
+ 		TRN(TOOLS_ROW_SCAN_LOW, "Scan low"), TRN(TOOLS_ROW_SCAN_HIGH, "Scan high"),
+ 		TRN(TONE_SCAN_TITLE, "Tone search"), TRN(RSSI_GRAPH_TITLE, "RSSI graph"),
+ #if CONFIG_MONITOR_SCAN
+-		[T_MONITOR_SCAN] = TRN(MSCAN_TITLE, "Monitor Scan"),
++		[T_MONITOR_SCAN] = TRN(MSCAN_TITLE, "Frequency Scan"),
+ #endif
+ #if CONFIG_CW
+ 		[T_CW] = TRN(MORSE_TOOL_TITLE, "Morse"),
+@@ -8231,7 +8231,7 @@
+ }
+ 
+ static const ui_scr_def_t monitor_scan_screen = {
+-	.name = "monitor-scan", .flags = SF_LIST | SF_FIELD, .prefix = TRN(MSCAN_TITLE, "Monitor Scan"),
++	.name = "monitor-scan", .flags = SF_LIST | SF_FIELD, .prefix = TRN(MSCAN_TITLE, "Frequency Scan"),
+ 	.hint = TRN(HINT_BACK, "Back"), .enter = monitor_enter, .leave = monitor_leave, .count = monitor_count,
+ 	.item = monitor_item, .title = monitor_title, .body = monitor_body, .select = monitor_select, .key = monitor_key,
+ };
+@@ -8432,7 +8432,7 @@
+ {
+ #if CONFIG_MONITOR_SCAN
+ 	if (i == 0) {
+-		str_copy(it->label, sizeof it->label, TR(MSCAN_TITLE, "Monitor Scan"));
++		str_copy(it->label, sizeof it->label, TR(MSCAN_TITLE, "Frequency Scan"));
+ 		return;
+ 	}
+ #endif
+diff --git a/docs/spec/hardware-mduv380.md b/docs/spec/hardware-mduv380.md
+--- a/docs/spec/hardware-mduv380.md
++++ b/docs/spec/hardware-mduv380.md
+@@ -1,5 +1,6 @@
+ <!-- SPDX-License-Identifier: MIT -->
+ <!-- Copyright (c) 2026 The RadioFoundry Authors -->
++<!-- Copyright (c) 2026 lyra XE1POC -->
+ 
+ # TYT MD-UV380 hardware (MD-UV390, Retevis RT3S, MD-UV390 Plus 10 W)
+ 
+@@ -377,3 +378,22 @@
+ ## Receive past the rated bands
+ 
+ 134-136, 200-260 and 480-520 MHz: the AT1846S data sheet. Receive only, FM, off by default ([radio-features.md](radio-features.md) 6.2). Not measured on the radio.
++
++## Frequency Scan and Morse
++
++The 5 W and 10 W builds include Frequency Scan and Morse by default. Frequency Scan uses the AT1846S RSSI and
++receiver tuning; it is a stepped search within the receive windows above, not an instantaneous broadband frequency
++counter. The shared UV380 driver owns an RX-only interlock while this tool is active. It refuses ownership during
++active or pending transmission, clears the PA timer and APC on acquisition, and rejects FM/DMR keying, transmit
++drive, tone/AFSK starts and diagnostic RF/modem writes until ownership is released. Status and diagnostic reads
++remain available. The radio core restores the saved receiver before releasing the interlock.
++
++Morse reception decodes keyed carrier envelopes from RSSI. It does not decode an audio tone carried by a steady FM
++carrier. Practice uses the speaker PCM path; explicit on-air sending uses the AT1846S tone source with the HR_C6000
++microphone muted, silent audio gaps on a continuous FM carrier (F2A), and the existing transmit permissions. The
++microphone is restored only after the PA is off. Cancel, PTT, timeout and inhibit handling remain in the radio core.
++
++Host tests exercise the actual shared driver against simulated registers, PA pins and key timers for both power
++pin maps, with the tools enabled and disabled. They also exercise ordinary FM and DMR transmission after the
++interlock is released. These checks and firmware linking do not establish sensitivity, RF deviation or safe PA
++behavior on a physical radio; those require the measurements in the bring-up checklist.
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -130,19 +130,25 @@
+ the current channel (VFO: frequency, up to 32) until the scan ends, and moves on (not in dual watch). A scan starts
+ only when there is another channel to go to; it does not run in hotspot mode or while transmitting.
+ 
+-### Monitor Scan (CONFIG_MONITOR_SCAN)
+-
+-This optional receive session has independent bounds, step, RSSI threshold and mode filters. The band selector
++### Frequency Scan (CONFIG_MONITOR_SCAN)
++
++The Frequency Scan tool, formerly labeled Monitor Scan, has independent bounds, step, RSSI threshold and mode filters. The band selector
+ defaults to **All RX bands**, including active receive-only entries. Individual board bands and custom bounds
+ remain available. The UI recomputes the bounds if the active receive table changes and accepts frequencies above
+ 1 GHz. Unsupported gaps are skipped. The feature matrix and build configuration determine where the tool is
+ available; ordinary VFO scan does not depend on it.
+ 
+-Monitor Scan owns the receiver and inhibits transmit until the original channel is restored. On board-provided
++Frequency Scan owns the receiver and inhibits transmit until the original channel is restored. On board-provided
+ AM or broadcast FM bands it tries only analog profiles; it does not start a digital decoder there. The analog
+ candidate is labeled AM, WFM or FM according to the receiver. Broadcast status and audio come from the broadcast
+ receiver, with a bounded tune wait; unavailable or failed status cannot create a hit. Pausing a held signal mutes
+ the active receiver. Stop and cancel restore the saved channel, mode and audio route.
++
++The displayed frequency is the receiver's tuned raster point. RSSI gating is a stepped search, not a broadband
++frequency counter, and does not measure distance. A narrow range and an appropriate step reduce the time between
++visits to each channel. The tool is reachable from Tools, the quick-menu Signals page and the home screen's T9
++search by Frequency Scan, monitor, nearby or sweep. Morse has its own Tools, Signals and T9 entries when enabled.
++Both modules remain independently removable at build time; board defaults determine their normal inclusion.
+ 
+ ### 2.1 Dual watch
+ 
+diff --git a/docs/testing/mduv380-bringup.md b/docs/testing/mduv380-bringup.md
+--- a/docs/testing/mduv380-bringup.md
++++ b/docs/testing/mduv380-bringup.md
+@@ -1,5 +1,6 @@
+ <!-- SPDX-License-Identifier: MIT -->
+ <!-- Copyright (c) 2026 The RadioFoundry Authors -->
++<!-- Copyright (c) 2026 lyra XE1POC -->
+ 
+ # MD-UV380 bring-up checklist
+ 
+@@ -92,6 +93,20 @@
+ |---|---|---|
+ | The bench decodes our bursts and voice | `tests/hil -m radio_tx` DMR cases | unknown 9: AT1846S 0x44 AF gain; unknown 12: the codec descriptor (`vocoder_mduv380.c` profile) |
+ 
++## Frequency Scan and Morse
++
++The standard 5 W and 10 W builds contain both tools. Before RF work, run `uvfRadioToolsTest`,
++`uvfRadioToolsTest10w`, `uvfRadioToolsTestOff`, `radioCoreTestMonitorCw` and `uiSignalToolsTest` in `tests/host`.
++The shared-driver tests use simulated register buses and GPIO; the core tests cover RSSI Morse decoding, practice
++PCM, FM tone sends, cancellation and the scan's receiver ownership. No physical measurement is implied.
++
++On a bench, verify the PA remains off during Frequency Scan, including PTT and diagnostic write attempts, and
++that cancel restores the previous channel. Inject signals at known raster points in each enabled receive window,
++then check detection, held audio and Save RX Only. Measure sensitivity and false stops instead of treating an RSSI
++threshold as a distance estimate. For Morse, check local practice without RF, keyed-carrier reception, and FM tone
++frequency/deviation into a dummy load; verify cancel/PTT, timeout and channel inhibit end or refuse transmission.
++Repeat PA and backlight checks with the exact 5 W and 10 W images because their pin maps differ.
++
+ ## 9. GPS
+ 
+ G models only. `diag` and the APRS position: the module is powered on PA9 for 5 s at start-up, kept on when NMEA is
+diff --git a/docs/user/12-scan.md b/docs/user/12-scan.md
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -77,9 +77,9 @@
+ and the saved scan list are unchanged. Before any signal has stopped the scan, the skip action reports
+ "Nothing to skip yet". Dual watch is not a zone or VFO scan and does not use this skip list.
+ 
+-## Monitor Scan
+-
+-Builds with this optional tool include **Tools > Monitor Scan**. Select **Band > All RX bands** to cover the
++## Frequency Scan
++
++Open **Tools > Frequency Scan** (formerly **Monitor Scan**) on builds with this tool. Select **Band > All RX bands** to cover the
+ active receive range, or choose a band and edit **Scan low** and **Scan high**. Frequencies above 1 GHz are accepted
+ on radios that support them. Choose the step, signal threshold and mode filter, then start the scan.
+ 
+@@ -88,6 +88,16 @@
+ signal, **Skip** continues the search, and **Stop** restores the channel you were using before the tool started.
+ Transmit remains inhibited while this receive session is active. Ordinary VFO scan is available without this
+ optional tool.
++
++The displayed frequency is the tuned channel in a stepped RSSI search. This is not an instantaneous broadband
++frequency counter or a distance meter. For nearby transmissions, choose a smaller band or custom range and raise
++the RSSI threshold if weak signals cause unwanted stops. A higher threshold can also miss a nearby weak transmitter.
++Use **Continue** to resume, **Skip frequency** to ignore a result, and **Save RX Only** to retain a useful channel.
++
++Frequency Scan and **Tools > Morse** are also in **Quick > Signals**. The home screen's T9 search recognizes
++Frequency Scan, monitor, nearby, sweep, Morse, CW and practice when those tools are built in. Morse provides local
++speaker practice, decoding of keyed RF envelopes and explicit FM tone transmission where the radio supports it.
++A steady FM carrier carrying Morse audio needs an audio decoder; the envelope decoder does not decode that tone.
+ 
+ ## Find a CTCSS tone or DCS code
+ 
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -875,7 +875,8 @@
+ uiFlowTest: UIFLAGS += -DCONFIG_M17=1
+ TESTS   += uiFlowTest uiFlowTestNoColor uiFlowTestNxdnScrambler uiSim
+ 
+-# Explicit target: built after the optional radio API patches are loaded, without RF hardware.
++# Standard signal tools: menu, quick-page and T9 access without RF hardware.
++TESTS += uiSignalToolsTest
+ uiSignalToolsTest: uiSignalToolsTest.c $(UIDEPS)
+ 	$(CC) $(UIFLAGS) -DCONFIG_MONITOR_SCAN=1 -DCONFIG_CW=1 -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 \
+ 		-o $@ uiSignalToolsTest.c $(UIAPP) -lz -lm
+@@ -968,7 +969,7 @@
+ 	UI_GALLERY_COLORS="$(UI_GALLERY_COLORS)" ./uiSim --sheets out/sheets $(GEOM)
+ 
+ run: run-ui
+-run-ui: gfxTest gfxTestZh i18nTest i18nTestNoLang i18nTestDefault uiFlowTest uiFlowTestNoColor uiFlowTestMdc uiFlowTestNxdnScrambler uiSim beepReel
++run-ui: gfxTest gfxTestZh i18nTest i18nTestNoLang i18nTestDefault uiFlowTest uiFlowTestNoColor uiFlowTestMdc uiFlowTestNxdnScrambler uiSignalToolsTest uiSim beepReel
+ 	./gfxTest
+ 	./gfxTestZh
+ 	./i18nTest
+@@ -978,6 +979,7 @@
+ 	./uiFlowTestNoColor
+ 	./uiFlowTestMdc
+ 	./uiFlowTestNxdnScrambler
++	./uiSignalToolsTest
+ 	./uiSim --layout
+ 	./beepReel --out out/beep-reel --no-frames > /dev/null	# checks every beep has a scene and the scenes still run
+ .PHONY: run-ui ui-gallery ui-sheets
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -181,17 +181,41 @@
+ 	CHECK(!sim_view()->cw.active && !sim_view()->cw.preview && !sim_view()->cw.key_armed);
+ }
+ 
++static void signal_tools_access_test(const sim_geom_t *screen)
++{
++	sim_reset(screen, SIM_MAP_K);
++	CHECK(run("3 7 3 7 8 3 6 2 9 ok expect:screen=monitor-scan"));
++	CHECK(sim_rec.tx_count == 0);
++	sim_reset(screen, SIM_MAP_K);
++	CHECK(run("6 6 7 7 3 ok expect:screen=morse"));
++	CHECK(sim_rec.tx_count == 0);
++
++	// The named tools remain available directly, without a custom firmware profile.
++	sim_reset(screen, SIM_MAP_K);
++	ui_push(SCR_TOOLS, 0);
++	const ui_scr_def_t *tools = ui_scr[SCR_TOOLS];
++	bool have_scan = false, have_morse = false;
++	for (uint16_t i = 0; i < tools->count(); i++) {
++		ui_item_t item = {0};
++		tools->item(i, &item);
++		have_scan |= strcmp(item.label, "Frequency Scan") == 0;
++		have_morse |= strcmp(item.label, "Morse") == 0;
++	}
++	CHECK(have_scan && have_morse);
++}
++
+ int main(void)
+ {
+ 	const sim_geom_t *screen = sim_geom_find("160x128");
+ 	if (screen == NULL)
+ 		return 1;
++	signal_tools_access_test(screen);
+ 	monitor_rx_bands_test(screen);
+ 	monitor_analog_test(screen);
+ 	monitor_test(screen);
+ 	morse_test(screen);
+ 	if (failures)
+ 		return 1;
+-	puts("Monitor Scan and Morse UI flows passed");
++	puts("Frequency Scan and Morse UI flows passed");
+ 	return 0;
+ }

@@ -45,11 +45,25 @@ jobs:
         run: python3 build.py --jobs 4
       - name: Run the host simulator and regression tests
         run: make -C .build/firmware/tests/host -j4
-      - name: Check localized audio and display settings
+      - name: Check localized settings and standard signal tools
         working-directory: .build/firmware
         run: |
           python3 tools/i18n.py --check --allow-pending
           python3 tools/check_doc_links.py
+      - name: Compile without the optional signal tools
+        working-directory: .build/firmware
+        env:
+          CONFIG_DSTAR: "y"
+          CONFIG_DSTAR_TX_EQ: "y"
+          CONFIG_M17: "y"
+          CONFIG_M17_HIFI_DEC: "n"
+          CONFIG_MDC1200: "y"
+          CONFIG_SFR: "n"
+          CONFIG_USB_NETWORK: "n"
+          CONFIG_HOTSPOT_SPLIT: "n"
+        run: >-
+          make -s -j4 BOARD=mduv380 POWER=5w BUILD=build/uv390-tools-off
+          CONFIG_MONITOR_SCAN=n CONFIG_CW=n all stack-check
       - name: Verify package checksums
         run: sha256sum --check SHA256SUMS
         working-directory: dist
@@ -90,6 +104,8 @@ jobs:
             --title "TYT MD-UV390 5 W y MD-UV390 Plus 10 W · Experimental" \
             --notes-file - "../$package" SHA256SUMS provenance.json rfoundry-*.bin rfoundry-*.json <<'NOTES'
           Compilación experimental de lyra XE1POC para el TYT MD-UV390, basada en RadioFoundry. Selecciona el binario de tu potencia. El nombre con `-10w-` corresponde al Plus de 10 W. El ZIP contiene las dos imágenes, sus manifiestos y licencias.
+
+          Frequency Scan (Escaneo cercano) y Morse forman parte de las imágenes estándar de 5 W y 10 W. Frequency Scan barre las bandas RX activas por pasos y RSSI, prueba los modos elegidos y permite escuchar o guardar RX Only. No es un contador instantáneo de banda ancha ni mide distancia. Mantiene un bloqueo de transmisión en el controlador mientras posee el receptor. Morse incluye práctica local, recepción de portadoras manipuladas y envío explícito de tonos FM F2A; no decodifica tonos de audio sobre una portadora FM continua. Las pruebas del núcleo y del controlador con pines/registros simulados cubren ambas variantes, cancelación y bloqueo RX. La comprobación física de RF sigue pendiente.
 
           Corrige el acceso DMR Tier III: la voz y los datos usan el slot concedido por la red sin enviar una activación de repetidor Tier II después de una asignación. Los slots de contactos convencionales no reemplazan el del sistema. Admite el ID configurado para el sistema aunque el ID general esté vacío y conserva la sincronización de estación base en los canales Tier III. Las regresiones de acceso y asignación pasan; la validación RF en una red Tier III sigue pendiente.
 

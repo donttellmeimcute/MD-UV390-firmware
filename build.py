@@ -22,6 +22,8 @@ BOARD = "mduv380"
 POWER_OPTIONS = ("5w", "10w")
 STM32_SUBMODULES = ("cmsis-core", "cmsis-device-f4", "stm32f4xx-hal-driver", "tinyusb")
 BUILD_FEATURES = {
+    "CONFIG_MONITOR_SCAN": "y",
+    "CONFIG_CW": "y",
     "CONFIG_DSTAR": "y",
     "CONFIG_DSTAR_TX_EQ": "y",
     "CONFIG_M17": "y",
@@ -79,6 +81,10 @@ def package_variant(tree, out, power, commit, git_time, jobs, env):
     run(sys.executable, "tools/release.py", "--board", BOARD, "--build-option", f"POWER={power}",
         "--version", f"uv390-{commit[:8]}", "--git", commit,
         "--bin", f"{build}/rfoundry_{BOARD}{suffix}.bin", "--out", out, cwd=tree, env=env)
+    manifest = json.loads((out / f"rfoundry-{BOARD}{suffix}-uv390-{commit[:8]}.json").read_text())
+    if (manifest["board"] != BOARD or manifest["build_options"]["POWER"] != power
+            or not {"MONITOR_SCAN", "CW"}.issubset(manifest["features"].split(","))):
+        raise SystemExit(f"The {power} package is missing its standard signal tools or has the wrong board")
 
 
 def main():
