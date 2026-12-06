@@ -1,0 +1,333 @@
+diff --git a/boards/mduv380/board.mk b/boards/mduv380/board.mk
+index a32dc03..9f527bf 100644
+--- a/boards/mduv380/board.mk
++++ b/boards/mduv380/board.mk
+@@ -28,6 +28,10 @@ MCU_DEFS   += -DUVF_HSE_XTAL_FIRST=1
+ # The HR_C6000's FM copy mutes I2S playback. Use the prompt input for decoded audio in that mode.
+ MDUV380_PROMPT_PCM ?= 1
+ MCU_DEFS   += -DHRC6000_AIR_PROMPT_PCM=$(MDUV380_PROMPT_PCM)
++# On the Plus the correlator can find the P25 sync but corrupt the payload (RadioFoundry #1001).
++ifeq ($(POWER),10w)
++MCU_DEFS   += -DHRC6000_AIR_C4FM_COPY_RX=$(MDUV380_PROMPT_PCM)
++endif
+ # The STM32 runs the fixed-point Codec 2 profile without borrowing a vocoder overlay.
+ ifeq ($(CONFIG_M17_HIFI_DEC),n)
+ MCU_DEFS   += -DM17_VOICE_ARENA=8192 -DM17_FIXED_CODEC_DIRECT=1
+diff --git a/docs/spec/modem-hrc6000.md b/docs/spec/modem-hrc6000.md
+index 054d718..323d4f1 100644
+--- a/docs/spec/modem-hrc6000.md
++++ b/docs/spec/modem-hrc6000.md
+@@ -959,6 +959,10 @@ DMR set-up (`stm32_hrc_dmr_board_t.air_tap`). The chip's FM receive RAM is a cop
+ the driver feeds the core's soft modem (`core/air/air_softmodem.c`, [air-interface.md](air-interface.md)) from it.
+ Transmit stays 10.3, so a profile the chip can't send gets no fit at all.
+ 
++A board with `HRC6000_AIR_C4FM_COPY_RX` also prefers these samples for C4FM when the tap fits.
++The soft modem recovers timing, offset and symbol levels from the discriminator. Fit reports this
++override as untested on air. Restart discards pending samples from the previous frequency or receive period.
++
+ Set-up (`copy_on`): 0x41 = 0x00, 0x36 = 0x00, 0x60 = 0x00, 0x34 = 0x00 (every receive audio filter off), 0x10 = 0x80
+ (FM), 0x81 with bit 1 set (the FM receive RAM's interrupt), 0x83 = 0xFF. 0x34 and 0x81 are read first and written
+ back at close.
+diff --git a/drivers/modem/hrc_common/hrc6000_air.c b/drivers/modem/hrc_common/hrc6000_air.c
+index 9180f0d..ca86dea 100644
+--- a/drivers/modem/hrc_common/hrc6000_air.c
++++ b/drivers/modem/hrc_common/hrc6000_air.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The HR_C6000's physical layer mode as an air interface provider (see hrc6000_air.h; docs/spec/modem-hrc6000.md 10)
+ #include <stddef.h>
+ #include <string.h>
+@@ -7,6 +8,10 @@
+ 
+ #if CONFIG_AIR	// the whole file
+ 
++#ifndef HRC6000_AIR_C4FM_COPY_RX
++#define HRC6000_AIR_C4FM_COPY_RX 0
++#endif
++
+ // Page 4 registers
+ #define R_MODE		0x10
+ #define R_ACCESS0	0x20
+@@ -176,15 +181,31 @@ uint32_t hrc6000_air_fit(const air_profile_t *p)
+ 	return f;
+ }
+ 
+-uint32_t hrc6000_air_fit_tap(const air_profile_t *p, const hal_baseband_t *tap)
++// Select the same receiver when advertising a profile and when opening the session.
++static uint32_t session_fit(const air_profile_t *p, const hal_baseband_t *tap, bool *copy)
+ {
+-	uint32_t f = hrc6000_air_fit(p);
++	uint32_t chip = hrc6000_air_fit(p);
++	*copy = false;
++	if (chip == 0 || tap == NULL) {
++		return chip;
++	}
++	bool prefer_copy = HRC6000_AIR_C4FM_COPY_RX && p->shape == AIR_SHAPE_C4FM;
++	if ((chip & AIR_FIT_RX) && !prefer_copy) {
++		return chip;
++	}
++	uint32_t sampled = air_softmodem_rx_fit(p, tap);
++	if (!(sampled & AIR_FIT_RX)) {
++		return chip;
++	}
++	*copy = true;
++	// The sampled receiver finds sync in software. The board-specific C4FM route still needs an on-air check.
++	return (chip & ~AIR_FIT_NEEDS_SYNC) | sampled | ((chip & AIR_FIT_RX) ? AIR_FIT_UNTESTED : 0);
++}
+ 
+-	// The copy receives what the correlator can't; transmit stays the chip's, so a profile it can't send gets nothing
+-	if (f != 0 && (f & AIR_FIT_RX) == 0 && tap != NULL) {
+-		f |= air_softmodem_rx_fit(p, tap);
+-	}
+-	return f;
++uint32_t hrc6000_air_fit_tap(const air_profile_t *p, const hal_baseband_t *tap)
++{
++	bool copy;
++	return session_fit(p, tap, &copy);
+ }
+ 
+ static uint8_t scale_mod(uint8_t cal, uint32_t target)
+@@ -447,6 +468,7 @@ static void copy_on(hrc6000_air_t *a)
+ 	w(a, R_MODE, MODE_FM);
+ 	w(a, R_INT_MASK, (uint8_t)((a->copy_saved ? a->saved_81 : 0x19u) | INT_FM_RX));
+ 	w(a, R_INT_CLEAR, 0xFF);
++	a->rtail = a->rhead;	// queued discriminator samples belong to the previous tune or receive period
+ 	a->last_any = false;	// which half fills next is found again (take_half)
+ 	a->cgap = true;
+ 	a->rx_paused = false;
+@@ -920,12 +942,12 @@ static void rx_samples(hrc6000_air_t *a)
+ 
+ bool hrc6000_air_open(hrc6000_air_t *a, const air_profile_t *p, air_event_cb_t cb, void *ctx)
+ {
+-	uint32_t f = hrc6000_air_fit_tap(p, a->tap_desc);
++	bool copy;
++	uint32_t f = session_fit(p, a->tap_desc, &copy);
+ 
+ 	if (f == 0 || cb == NULL || a->open || a->tap) {
+ 		return false;
+ 	}
+-	bool copy = (hrc6000_air_fit(p) & AIR_FIT_RX) == 0 && (f & AIR_FIT_RX) != 0;
+ 	if (copy && !air_softmodem_rx_open(a->sm, p, HRC6000_AIR_COPY_HZ, a->tap_desc->rx_counts_per_khz, sm_out, a)) {
+ 		return false;
+ 	}
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 610cbe9..eb03324 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -110,8 +110,9 @@ p25Test: p25Test.c $(P25) $(CORE)/p25/p25.h $(CORE)/air/air_framer.c $(CORE)/air
+ # The HR_C6000 as an air interface provider (its physical layer mode) on a simulated chip
+ HRCAIR  := $(ROOT)/drivers/modem/hrc_common/hrc6000_air.c $(ROOT)/drivers/modem/hrc_common/hrc6000_dmr.c \
+            $(ROOT)/drivers/modem/hrc6000/hrc6000.c $(ROOT)/drivers/modem/hrc_common/hrc.c $(CORE)/dmr/fec/dmrFec.c
+-TESTS   += hrc6000AirTest
+-hrc6000AirTest: hrc6000AirTest.c fuzz.h $(HRCAIR) $(ROOT)/drivers/modem/hrc_common/hrc6000_air.h $(ROOT)/hal/hal_air.h
++TESTS   += hrc6000AirTest hrc6000AirC4fmCopyTest
++hrc6000AirC4fmCopyTest: CFLAGS += -DHRC6000_AIR_C4FM_COPY_RX=1
++hrc6000AirTest hrc6000AirC4fmCopyTest: hrc6000AirTest.c fuzz.h $(HRCAIR) $(ROOT)/drivers/modem/hrc_common/hrc6000_air.h $(ROOT)/hal/hal_air.h
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -DHRC6000_AIR_PROMPT_PCM=1 -o $@ hrc6000AirTest.c $(HRCAIR)
+ 
+ # The P25 engine and the air interface session under it: two radios on made-up providers
+@@ -329,6 +330,7 @@ run: $(TESTS)
+ 	./p25VoiceTest
+ 	./digitalRxAgcTest
+ 	./hrc6000AirTest
++	./hrc6000AirC4fmCopyTest
+ 	./radioKeysTest
+ 	./zoneShareTest
+ 	./zoneShareModesTest
+diff --git a/tests/host/airSoftmodemTest.c b/tests/host/airSoftmodemTest.c
+index b5e7f91..52cce4a 100644
+--- a/tests/host/airSoftmodemTest.c
++++ b/tests/host/airSoftmodemTest.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The soft modem's receiver (core/air/air_softmodem.c) on a modeled channel: symbols through the mode's transmit
+ // pulse to a deviation waveform, a band-limited tap sampled at its own rate and phase, with a scale error, an
+ // offset and noise. It checks the symbols and soft values that come out, the times on them, that a whole P25 call
+@@ -552,29 +553,30 @@ static void air_add(const uint8_t *unit, uint16_t nsyms)
+ 
+ static void testCall(void)
+ {
++	enum { LDUS = 10, UNITS = LDUS + 2 };
+ 	static uint8_t fbuf[P25_UNIT_BYTES_MAX];
+ 	static int8_t fsoft[P25_UNIT_SYMS_MAX];
+ 	// quiet: samples of unmodulated carrier between the noise and the call, as many transmitters key up
+ 	static const struct { double cpk, off, sigma; uint16_t told, quiet; uint8_t units_min; const char *what; } t[] = {
+-		{ 2000, 0, 0, 2000, 0, 6, "clean" },
+-		{ 1700, 800, 250, 2000, 0, 6, "low, offset, noise" },
+-		{ 2000, -500, 350, 0, 0, 5, "unknown scale, noise" },	// the header can go while the level settles
++		{ 2000, 0, 0, 2000, 0, UNITS, "clean" },
++		{ 1700, 800, 250, 2000, 0, UNITS, "low, offset, noise" },
++		{ 2000, -500, 350, 0, 0, UNITS - 1, "unknown scale, noise" },	// the header can go while the level settles
+ 		// The discriminator goes quiet before the call: the level the modem follows must not lag it
+-		{ 2000, -500, 100, 0, 4000, 6, "unknown scale, quiet carrier first" },
++		{ 2000, -500, 100, 0, 4000, UNITS, "unknown scale, quiet carrier first" },
+ 	};
+ 	uint8_t unit[P25_UNIT_BYTES_MAX], hdr[P25_HDR_BYTES], lcraw[P25_LC_BYTES], es[P25_ES_BYTES], out[16];
+-	uint8_t voice[4][P25_VOICE_FRAMES][P25_IMBE_BYTES];
++	uint8_t voice[LDUS][P25_VOICE_FRAMES][P25_IMBE_BYTES];
+ 	p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = 1001, .src = 1234567 }, lcgot;
+ 	air_profile_t p = p25_air_mode.profile;
+ 	air_softmodem_t m;
+ 	air_framer_t fr;
+ 	p25_rx_t rx;
+-	uint32_t at[6], call_from, call_to;
++	uint32_t at[UNITS], call_from, call_to;
+ 
+ 	fill(hdr, sizeof(hdr));
+ 	fill(es, sizeof(es));
+ 	p25_lc_build(&lc, lcraw);
+-	// Idle symbols, HDU, LDU1, LDU2, LDU1, LDU2, TDULC, idle symbols; outside them the tap is noise (no carrier)
++	// Idle symbols, HDU, alternating LDUs, TDULC, idle symbols; outside them the tap is noise (no carrier)
+ 	air_n = 0;
+ 	for (uint16_t i = 0; i < 40; i++)
+ 		air[air_n++] = (uint8_t)((i & 2) ? 3 : 1);
+@@ -583,7 +585,7 @@ static void testCall(void)
+ 	p25_unit_begin(unit, P25_HDU_SYMS, 0x293, P25_DUID_HDU, P25_SS_UNKNOWN);
+ 	p25_hdu_put(unit, hdr);
+ 	air_add(unit, P25_HDU_SYMS);
+-	for (uint8_t k = 0; k < 4; k++) {
++	for (uint8_t k = 0; k < LDUS; k++) {
+ 		at[1 + k] = air_n;
+ 		p25_unit_begin(unit, P25_LDU_SYMS, 0x293, k & 1 ? P25_DUID_LDU2 : P25_DUID_LDU1, P25_SS_UNKNOWN);
+ 		for (uint8_t n = 0; n < P25_VOICE_FRAMES; n++) {
+@@ -596,7 +598,7 @@ static void testCall(void)
+ 			p25_ldu_lc_put(unit, lcraw);
+ 		air_add(unit, P25_LDU_SYMS);
+ 	}
+-	at[5] = air_n;
++	at[UNITS - 1] = air_n;
+ 	p25_unit_begin(unit, P25_TDULC_SYMS, 0x293, P25_DUID_TDULC, P25_SS_UNKNOWN);
+ 	p25_tdulc_put(unit, lcraw);
+ 	air_add(unit, P25_TDULC_SYMS);
+@@ -632,10 +634,10 @@ static void testCall(void)
+ 		for (uint32_t from = 0; from < n; from += 256)
+ 			air_softmodem_rx(&m, all + from, (uint16_t)(n - from < 256 ? n - from : 256), T0 + from * 125u);
+ 		out_framer = NULL;
+-		CHECK(ngot >= t[i].units_min && ngot <= 6, "%s: %u units", t[i].what, ngot);
+-		if (ngot < t[i].units_min)
++		CHECK(ngot >= t[i].units_min && ngot <= UNITS, "%s: %u units", t[i].what, ngot);
++		if (ngot < t[i].units_min || ngot > UNITS)
+ 			continue;
+-		k0 = (uint8_t)(6 - ngot);		// units missed at the start
++		k0 = (uint8_t)(UNITS - ngot);		// units missed at the start
+ 		for (uint8_t g = 0; g < ngot; g++) {
+ 			const p25_rx_unit_t *u = &got[g];
+ 			uint8_t k = (uint8_t)(g + k0);
+@@ -647,7 +649,7 @@ static void testCall(void)
+ 			CHECK(fabs(d) < 30, "%s unit %u: time off %.0f us", t[i].what, k, d);
+ 			if (k == 0) {
+ 				CHECK(u->duid == P25_DUID_HDU && p25_hdu_get(got_air[g], out) >= 0 && !memcmp(out, hdr, P25_HDR_BYTES), "%s: HDU", t[i].what);
+-			} else if (k == 5) {
++			} else if (k == UNITS - 1) {
+ 				CHECK(u->duid == P25_DUID_TDULC && p25_tdulc_get(got_air[g], out) >= 0 && !memcmp(out, lcraw, P25_LC_BYTES), "%s: TDULC", t[i].what);
+ 			} else {
+ 				CHECK(u->duid == ((k - 1) & 1 ? P25_DUID_LDU2 : P25_DUID_LDU1) && u->nsyms == P25_LDU_SYMS, "%s LDU %u: duid %x", t[i].what, k, u->duid);
+@@ -663,6 +665,17 @@ static void testCall(void)
+ 		CHECK(bad_voice == 0, "%s: %u voice frames wrong", t[i].what, bad_voice);
+ 		CHECK(nlost == 1, "%s: the end of the call reported %u times", t[i].what, nlost);
+ 		printf("  call, %s: %u units, framer syncs %u misses %u rejects %u\n", t[i].what, ngot, fr.stats.syncs, fr.stats.misses, fr.stats.rejects);
++		if (t[i].quiet && ngot == UNITS) {
++			out_framer = &fr;
++			for (uint32_t from = 0; from < n; from += 256)
++				air_softmodem_rx(&m, all + from, (uint16_t)(n - from < 256 ? n - from : 256),
++						 T0 + (n + from) * 125u);
++			out_framer = NULL;
++			CHECK(ngot == 2 * UNITS && nlost == 2, "two complete calls on one tune: %u units, %u ends", ngot, nlost);
++			for (unsigned k = 0; k < UNITS && k + UNITS < ngot; k++)
++				CHECK(got[k + UNITS].duid == got[k].duid && got[k + UNITS].nsyms == got[k].nsyms &&
++				      !memcmp(got_air[k + UNITS], got_air[k], (got[k].nsyms + 3u) / 4u), "second call unit %u", k);
++		}
+ 	}
+ }
+ 
+diff --git a/tests/host/hrc6000AirTest.c b/tests/host/hrc6000AirTest.c
+index 303efa4..766a3a8 100644
+--- a/tests/host/hrc6000AirTest.c
++++ b/tests/host/hrc6000AirTest.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // HR_C6000 physical layer pipe (drivers/modem/hrc_common/hrc6000_air.c): fit, the two record layouts against golden
+ // vectors and across chunk boundaries, soft scaling, the sync flag, gaps and the correlator re-arm, transmit halves per
+ // slot interrupt with no stale half, underrun idle, last-chunk padding, the deviation pair set and put back, open /
+@@ -1024,10 +1025,28 @@ static void test_copy(void)
+ 	air_profile_t q = p;
+ 	q.sync[1].flags = AIR_SYNC_START_ONLY;	// a sync the correlator can't hold: transmit only by the chip alone
+ 
+-	// Fit: the copy adds receive where the correlator has none, and only there
++	// Compare both receive routes on the same chip and with the same P25 sync.
+ 	CHECK(hrc6000_air_fit_tap(&q, NULL) == hrc6000_air_fit(&q));
+ 	CHECK(hrc6000_air_fit_tap(&q, &tap) == (hrc6000_air_fit(&q) | AIR_FIT_RX | AIR_FIT_SOFT));
++	air_profile_t rrc = p;
++	rrc.shape = AIR_SHAPE_RRC;
++	CHECK(hrc6000_air_fit_tap(&rrc, &tap) == hrc6000_air_fit(&rrc));
++	CHECK(hrc6000_air_fit_tap(&p, NULL) == hrc6000_air_fit(&p));
++	hal_baseband_t slow = tap;
++	slow.rx_rate_hz = 4000;
++	CHECK(hrc6000_air_fit_tap(&p, &slow) == hrc6000_air_fit(&p));
++	const air_profile_t *sampled = &q;
++#if HRC6000_AIR_C4FM_COPY_RX
++	CHECK(hrc6000_air_fit_tap(&p, &tap) == ((hrc6000_air_fit(&p) & ~AIR_FIT_NEEDS_SYNC) | AIR_FIT_UNTESTED));
++	sampled = &p;    // exercise the normal P25 sync through receive, retune, speaker and TX turnaround
++#else
+ 	CHECK(hrc6000_air_fit_tap(&p, &tap) == hrc6000_air_fit(&p));
++#endif
++	fresh();
++	hrc6000_air_init(AIR, &dev, &ops, BUF, &sm_mem, &tap);
++	CHECK(hrc6000_air_open(AIR, &p, on_event, NULL));
++	CHECK(AIR->copy == (sampled == &p));
++	hrc6000_air_close(AIR, true);
+ 	air_profile_t z = q;
+ 	z.sym_rate = 1200;
+ 	CHECK(hrc6000_air_fit_tap(&z, &tap) == 0);	// nothing to send it with: no session
+@@ -1047,7 +1066,7 @@ static void test_copy(void)
+ 	regs[4][0x34] = 0xE4;
+ 	regs[4][0x81] = 0x19;
+ 	hrc6000_air_init(AIR, &dev, &ops, BUF, &sm_mem, &tap);
+-	CHECK(hrc6000_air_open(AIR, &q, on_event, NULL));
++	CHECK(hrc6000_air_open(AIR, sampled, on_event, NULL));
+ 	CHECK(smg.opens == 1 && AIR->rx_copy && AIR->copy);
+ 	CHECK(last_write(4, 0x10) == 0x80 && last_write(4, 0x34) == 0x00 && last_write(4, 0x36) == 0x00);
+ 	CHECK(last_write(4, 0x60) == 0x00 && last_write(4, 0x81) == 0x1B && last_write(4, 0x41) == 0x00);
+@@ -1144,6 +1163,8 @@ static void test_copy(void)
+ 	CHECK(AIR->st.halves == halves);
+ 
+ 	// The board's mode entry rewrote the chip: the copy set up again, and a gap
++	copy_half(0, false);    // samples from the old frequency still queued
++	at = smg.n;
+ 	nx = 0;
+ 	resets = smg.resets;
+ 	hrc6000_air_rx_restart(AIR);
+@@ -1151,7 +1172,8 @@ static void test_copy(void)
+ 	CHECK(last_write(4, 0x10) == 0x80 && last_write(4, 0x34) == 0x00 && AIR->copy);
+ 	copy_half(0, true);
+ 	copy_half(1, true);
+-	CHECK(smg.resets == resets + 1);
++	CHECK(smg.resets == resets + 1 && smg.reset_at[resets] == at);
++	CHECK(smg.n == at + HRC6000_AIR_COPY_HALF);
+ 
+ 	// Close: the filters and the interrupt mask as they were, the chip in DMR
+ 	hrc6000_air_prompt_block(AIR, voice);
+@@ -1161,7 +1183,7 @@ static void test_copy(void)
+ 	CHECK(last_write(4, 0x06) == 0x21 && !hrc6000_air_prompt_poll(AIR));
+ 	CHECK(!AIR->copy && last_write(4, 0x34) == 0xE4 && last_write(4, 0x81) == 0x19);
+ 	CHECK(last_write(4, 0x10) == dev.chip->dmr_mode(false) && last_write(4, 0x40) == 0xC3);
+-	CHECK(hrc6000_air_open(AIR, &q, on_event, NULL));
++	CHECK(hrc6000_air_open(AIR, sampled, on_event, NULL));
+ 	hrc6000_air_prompt_block(AIR, voice);
+ 	CHECK(hrc6000_air_prompt_poll(AIR));
+ 	air_tx_chunk_t c = chunk(0x11, HRC6000_AIR_SYMS, 0);
+@@ -1181,7 +1203,7 @@ static void test_copy(void)
+ 
+ 	// A soft modem that refuses the profile: no session
+ 	smg.refuse = true;
+-	CHECK(!hrc6000_air_open(AIR, &q, on_event, NULL));
++	CHECK(!hrc6000_air_open(AIR, sampled, on_event, NULL));
+ 	smg.refuse = false;
+ 
+ 	// The tap: the same halves to a reader, with the time of the next sample; no session beside it
