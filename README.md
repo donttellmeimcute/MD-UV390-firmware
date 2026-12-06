@@ -29,6 +29,17 @@ Las dos variantes incluyen los ajustes compartidos de [DM32-nxdn-p25 `82dc0e33`]
 
 Los ajustes conservan la disposición de los datos guardados. Los parches del audio recibido, las tablas de potencia, la calibración y los pines específicos de las versiones de 5 W y 10 W siguen aplicándose. `provenance.json` identifica tanto la base del port como el commit de los ajustes compartidos.
 
+## Escaneo de recepción
+
+Desde el VFO, **Tools → Scan → Start scan** recorre todas las bandas de recepción habilitadas y salta los huecos que el radio no puede sintonizar. **Scan low / Scan high** (Desde / Hasta) permite guardar límites en bandas distintas. Mantén ambos en **Auto** para barrer todas las bandas activas; **Tools → RX past bands** habilita las extensiones de recepción.
+
+| Configuración | Cobertura RX de las variantes de 5 W y 10 W |
+| --- | --- |
+| Bandas nominales | 136–174 y 400–480 MHz |
+| RX past bands activado | 134–174, 200–260 y 400–520 MHz |
+
+Estos límites corresponden a las ventanas de la [hoja de datos del AT1846S, tabla 5-1](https://file.elecfans.com/web1/M00/E4/B5/pIYBAGBIcWGAfo0qAAf9v-_4Cfg792.pdf#page=6). Este hardware no cubre continuamente 16–1120 MHz. La sensibilidad fuera de las bandas nominales depende de los filtros y la antena, y requiere validación en banco. El escaneo conserva el modo elegido al recorrer las bandas, y cancelarlo restaura la frecuencia, el modo y el desplazamiento TX iniciales. La transmisión mantiene sus límites de 136–174 y 400–480 MHz.
+
 ## Estado
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.

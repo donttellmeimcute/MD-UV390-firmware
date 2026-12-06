@@ -93,6 +93,8 @@ jobs:
 
           Corrige el acceso DMR Tier III: la voz y los datos usan el slot concedido por la red sin enviar una activación de repetidor Tier II después de una asignación. Los slots de contactos convencionales no reemplazan el del sistema. Admite el ID configurado para el sistema aunque el ID general esté vacío y conserva la sincronización de estación base en los canales Tier III. Las regresiones de acceso y asignación pasan; la validación RF en una red Tier III sigue pendiente.
 
+          El escaneo VFO recorre todas las bandas RX activas, salta huecos y admite límites guardados entre bandas. Con RX past bands activado cubre las ventanas del AT1846S: 134–174, 200–260 y 400–520 MHz. La sensibilidad de las extensiones requiere pruebas en banco. Los límites de transmisión permanecen en 136–174 y 400–480 MHz.
+
           Incluye `D-STAR TX tone` en Settings → Talk & listen: `Normal`, `Low cut` y `Bright`. Normal conserva el audio anterior; Low cut y Bright reducen los graves antes del codificador. El tema `Black/orange` está en Settings → Display → Theme y muestra letras y números naranja sobre fondo negro. Ambos ajustes se guardan. Se conservan las correcciones anteriores de recepción D-STAR y del perfil YSF.
 
           Las imágenes se distribuyen sin AMBE. Respalda el codeplug y conserva el firmware de fábrica de la variante exacta. Pendientes las pruebas de encendido, audio y RF en radios físicos. [Flasher web](https://donttellmeimcute.github.io/dm32-web-cps-flasher/flash/) · [Guía del port](https://github.com/donttellmeimcute/MD-UV390-firmware).
