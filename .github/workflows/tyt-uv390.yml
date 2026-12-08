@@ -46,6 +46,9 @@ jobs:
         run: python3 build.py --jobs 4
       - name: Run the host simulator and regression tests
         run: make -C .build/firmware/tests/host -j4
+      - name: Check orbital prediction and TLE loading
+        working-directory: .build/firmware/tests/host
+        run: python3 satelliteTleTest.py
       - name: Check localized settings and standard signal tools
         working-directory: .build/firmware
         run: |
@@ -113,6 +116,8 @@ jobs:
           El escaneo VFO recorre todas las bandas RX activas, salta huecos y admite límites guardados entre bandas. Con RX past bands activado cubre las ventanas del AT1846S: 134–174, 200–260 y 400–520 MHz. La sensibilidad de las extensiones requiere pruebas en banco. Los límites de transmisión permanecen en 136–174 y 400–480 MHz.
 
           Incluye `D-STAR TX tone` en Settings → Talk & listen: `Normal`, `Low cut` y `Bright`. Normal conserva el audio anterior; Low cut y Bright reducen los graves antes del codificador. El tema `Black/orange` está en Settings → Display → Theme y muestra letras y números naranja sobre fondo negro. Ambos ajustes se guardan. Se conservan las correcciones anteriores de recepción D-STAR y del perfil YSF.
+
+          Ambas variantes incluyen Herramientas → Satélite para predecir pases y ajustar la frecuencia por Doppler. Carga datos TLE recientes desde la computadora. Los equipos sin GPS necesitan una posición y una hora UTC válidas desde sus fuentes compatibles.
 
           Las imágenes se distribuyen sin AMBE. Respalda el codeplug y conserva el firmware de fábrica de la variante exacta. Pendientes las pruebas de encendido, audio y RF en radios físicos. [Flasher web](https://donttellmeimcute.github.io/dm32-web-cps-flasher/flash/) · [Guía del port](https://github.com/donttellmeimcute/MD-UV390-firmware).
           NOTES
