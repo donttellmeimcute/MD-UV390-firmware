@@ -68,6 +68,7 @@ def prepare():
         *(f"third_party/{name}" for name in STM32_SUBMODULES), cwd=tree)
     for patch in sorted((ROOT / "patches").glob("*.patch")):
         run("git", "apply", "-C1" if patch.name.startswith("01-") else "--binary", patch, cwd=tree)
+    run(sys.executable, "tools/i18n.py", "--sync", cwd=tree)
     shutil.copyfile(ROOT / "AUTHORS", tree / "AUTHORS")
     return source, tree
 
