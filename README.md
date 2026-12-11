@@ -29,6 +29,18 @@ Las dos variantes incluyen los ajustes compartidos de [DM32-nxdn-p25 `82dc0e33`]
 
 Los ajustes conservan la disposición de los datos guardados. Los parches del audio recibido, las tablas de potencia, la calibración y los pines específicos de las versiones de 5 W y 10 W siguen aplicándose. `provenance.json` identifica tanto la base del port como el commit de los ajustes compartidos.
 
+## Talk Around y acceso directo al VFO
+
+En **Ajustes → Teclas**, puedes asignar **Modo directo (Talk Around)** a la pulsación corta
+o larga de una tecla programable. En un canal convencional FM o DMR con desplazamiento,
+transmite en la frecuencia de recepción. Pulsa la tecla otra vez para recuperar el desplazamiento.
+
+Mantén pulsado **Back** para ir al VFO que ya tienes configurado en el radio.
+La pulsación corta sigue retrocediendo en los menús.
+
+En D‑STAR se recupera el indicativo al incorporarse tarde a una llamada. **Ajustes → Mi radio**
+permite configurar el sufijo de hasta cuatro caracteres. Gracias a **9V1BF** por las pruebas de interoperabilidad.
+
 ## Escaneo de recepción
 
 Desde el VFO, **Tools → Scan → Start scan** recorre todas las bandas de recepción habilitadas y salta los huecos que el radio no puede sintonizar. **Scan low / Scan high** (Desde / Hasta) permite guardar límites en bandas distintas. Mantén ambos en **Auto** para barrer todas las bandas activas; **Tools → RX past bands** habilita las extensiones de recepción.
