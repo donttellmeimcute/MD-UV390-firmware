@@ -107,3 +107,24 @@ The host simulator exercises invalid control CRCs, an unlisted talkgroup, a miss
 ### Entering a missing grant channel
 
 Open **Tools → Frequency Scan** while AUTO is receiving a control channel, then select **Missing channel**. In **Map channel**, press OK, enter the voice frequency in MHz and press OK again. The radio stores up to eight receive mappings per control frequency, keyed by protocol and by the complete grant channel number. Selecting the same control frequency in the VFO or a saved AUTO memory uses the same entries. Existing programmed plans and broadcast identifiers still work. P25 overrides are for Phase 1 FDMA. An advertised TDMA grant remains unsupported.
+
+### P25 display and receive diagnostics
+
+Both power profiles now show the control frequency and site NAC on a P25 trunked channel.
+The voice frequency appears during a grant. On a narrow screen it temporarily replaces the
+control frequency. A search shows `NAC ---` until the site is confirmed.
+
+On an active P25 channel, collect a read-only snapshot with
+`python3 .build/firmware/tools/rfoundry_debug.py --port COM10 view --section air`
+and repeat with `--section p25`. Substitute the actual port. Take both snapshots before
+and during a known clear call, with the same antenna, channel and receiver settings.
+
+- The 10 W discriminator path reports `airp.sw.locked`, `airp.sw.scale`, `airp.sw.offset`
+  and `airp.sw.since_sync`. Scale and offset use the software modem's fixed-point values.
+  The last field counts symbols since timing recovery and saturates at 65535.
+- The hardware correlator reports `airp.rf.outer16` and `airp.rf.sync_o`, the applied
+  level and the last measured outer level in sixteenths of a count. A software
+  receiver bypasses that correlator, so those chip values do not describe its signal.
+- For additional bench commands, `python3 build.py --power 10w --air-raw` builds a
+  separate diagnostic image in `dist/air-raw/`. Normal snapshot reads do not require
+  the bench build. Use only a matching power profile and manifest.

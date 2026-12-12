@@ -75,6 +75,8 @@ def prepare():
 
 def package_variant(tree, out, power, commit, git_time, jobs, env):
     build = f"build/uv390-{power}"
+    if env.get("CONFIG_AIR_RAW") == "y":
+        build += "-air-raw"
     suffix = "-10w" if power == "10w" else ""
     run("make", "--no-print-directory", "-s", f"-j{jobs}", f"BOARD={BOARD}", f"POWER={power}",
         f"BUILD={build}", f"GITVERSION={commit[:8]}", "GITDIRTY=", f"RFOUNDRY_GIT_TIME={git_time}",
@@ -83,6 +85,8 @@ def package_variant(tree, out, power, commit, git_time, jobs, env):
         "--version", f"uv390-{commit[:8]}", "--git", commit,
         "--bin", f"{build}/rfoundry_{BOARD}{suffix}.bin", "--out", out, cwd=tree, env=env)
     manifest = json.loads((out / f"rfoundry-{BOARD}{suffix}-uv390-{commit[:8]}.json").read_text())
+    if env.get("CONFIG_AIR_RAW") == "y" and "AIR_RAW" not in manifest["features"].split(","):
+        raise SystemExit("Diagnostic image missing AIR_RAW")
     if (manifest["board"] != BOARD or manifest["build_options"]["POWER"] != power
             or not {"MONITOR_SCAN", "CW"}.issubset(manifest["features"].split(","))):
         raise SystemExit(f"The {power} package is missing its standard signal tools or has the wrong board")
@@ -94,6 +98,7 @@ def main():
     parser.add_argument("--cross", default=os.environ.get("CROSS", "arm-none-eabi-"))
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    parser.add_argument("--air-raw", action="store_true", help="build the optional AIR_RAW diagnostic image")
     args = parser.parse_args()
     compiler = shutil.which(args.cross + "gcc")
     if compiler is None:
@@ -101,12 +106,14 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
 
+    if args.air_raw:
+        BUILD_FEATURES.update(CONFIG_AIR_RAW="y", CONFIG_DEBUGLINK="y")
     source, tree = prepare()
     commit = revision(ROOT, "rev-parse", "HEAD")
     git_time = revision(ROOT, "show", "-s", "--format=%ct", commit)
     run("git", "fetch", "-q", "--depth=1", ROOT, commit, cwd=tree)
     env = {**os.environ, **BUILD_FEATURES, "CROSS": str(Path(compiler).absolute())[:-3]}
-    out = args.out.resolve()
+    out = args.out.resolve() / "air-raw" if args.air_raw else args.out.resolve()
     powers = (args.power,) if args.power else POWER_OPTIONS
     for power in powers:
         package_variant(tree, out, power, commit, git_time, args.jobs, env)

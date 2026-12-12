@@ -1,0 +1,341 @@
+diff --git a/core/radio/radio_p25.c b/core/radio/radio_p25.c
+index ca6edbd..39fa1cb 100644
+--- a/core/radio/radio_p25.c
++++ b/core/radio/radio_p25.c
+@@ -906,6 +906,10 @@ bool radio_p25_poll(radio_p25_view_t *v)
+ 
+ 	if (mem == NULL) {
+ 		n = *v;		// the last call heard stays
++#if CONFIG_P25_TRUNK
++		n.control_nac = 0;
++		n.control_hz = n.voice_hz = 0;
++#endif
+ 		n.flags = 0;
+ 		n.tx = AIR_TX_IDLE;
+ 		n.trunk = RADIO_P25_TRUNK_OFF;
+@@ -951,6 +955,11 @@ bool radio_p25_poll(radio_p25_view_t *v)
+ 		n.treg = tview.v.reg;
+ 		n.treq = tview.v.req;
+ 		n.twhy = twhy;
++		n.control_hz = tview.v.cc_hz;
++		if (n.trunk == RADIO_P25_TRUNK_CONTROL || n.trunk == RADIO_P25_TRUNK_VOICE)
++			n.control_nac = tview.v.nac;
++		if (n.trunk == RADIO_P25_TRUNK_VOICE)
++			n.voice_hz = tview.v.voice_hz;
+ 		// On the voice channel before the call's fields are in: the grant's. That includes a call entered late
+ 		// (the header missed, as is usual after a grant): its voice is in before its first link control, and
+ 		// the screen showed talk group 0 until then
+diff --git a/core/radio/radio_p25.h b/core/radio/radio_p25.h
+index 167a35a..a341c17 100644
+--- a/core/radio/radio_p25.h
++++ b/core/radio/radio_p25.h
+@@ -73,6 +73,10 @@ typedef struct {
+ 	uint32_t src;		// the caller's unit ID, 0 not known yet
+ 	uint32_t dst;		// the talk group or the unit called
+ 	uint32_t talk;		// what PTT calls (the settings' tx_dst): a talk group, or a unit with RADIO_P25_TALK_UNIT
++#if CONFIG_P25_TRUNK
++	uint32_t control_hz, voice_hz;
++	uint16_t control_nac;	// valid in CONTROL and VOICE, including NAC 000
++#endif
+ } radio_p25_view_t;
+ 
+ // Counters for the debug link (any task reads them; the radio task writes them while P25 runs)
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index fd2a340..b77c75b 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7513,6 +7513,10 @@ static void air_stop(radio_sm_t *sm)
+ 	sm->p25_req = sm->p25_talk = false;
+ #endif
+ #if CONFIG_P25
++#if CONFIG_P25_TRUNK
++	sm->view.p25.control_nac = 0;
++	sm->view.p25.control_hz = sm->view.p25.voice_hz = 0;
++#endif
+ 	sm->view.p25.flags = 0;
+ 	sm->view.p25.tx = AIR_TX_IDLE;
+ 	sm->view.p25.trunk = RADIO_P25_TRUNK_OFF;
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 9b9956a..b7fbb21 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1596,6 +1596,12 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 	const ui_layout_t *L = &ui_layout;
+ 	bool show_number = !(CONFIG_SCAN && s->home_no_scan_number && v->scan == SCAN_ZONE);
+ 	int w = gfx_width();
++	uint32_t rx_hz = v->ch.rx_hz;
++#if CONFIG_P25_TRUNK
++	// A trunked memory can still name the primary while the follower is on another channel.
++	if (v->ch.mode == RADIO_MODE_P25 && v->p25.trunk != RADIO_P25_TRUNK_OFF && v->p25.control_hz)
++		rx_hz = v->p25.voice_hz ? v->p25.voice_hz : v->p25.control_hz;
++#endif
+ 	char buf[40], fit[40];
+ 	sbuf_t b;
+ 
+@@ -1637,7 +1643,7 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 		if (s->entry)
+ 			home_entry_text(s, buf, sizeof buf);
+ 		else
+-			sb_freq(&b, tx ? radio_tx_frequency(v) : v->ch.rx_hz);
++			sb_freq(&b, tx ? radio_tx_frequency(v) : rx_hz);
+ 		const font_t *nf = gfx_text_width(L->large, buf) <= w - 16 ? L->large : L->medium;
+ 		int freq_y = L->channel_y + 33, mark_y = L->channel_y + 16;
+ 		if (name_first) {
+@@ -1708,7 +1714,7 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 		if (s->entry)
+ 			home_entry_text(s, buf, sizeof buf);
+ 		else
+-			sb_freq(&b, tx ? radio_tx_frequency(v) : v->ch.rx_hz);
++			sb_freq(&b, tx ? radio_tx_frequency(v) : rx_hz);
+ 		const font_t *ff = L->large;
+ #if CONFIG_UI_KAWAII && CONFIG_FONT_AA && CONFIG_FONT_XL
+ 		if (factory_ui_enabled() && L->talk_y - y >= classic_digits.h &&
+@@ -1731,7 +1737,7 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 	// Other visual styles and short displays keep their existing layout.
+ 	if (factory_ui_enabled() && v->ch.mode != RADIO_MODE_FM &&
+ 	    L->talk_y - y >= L->small->h + 40 && w >= 200 && gfx_height() >= 300) {
+-		uint32_t hz = v->state == RS_TX ? radio_tx_frequency(v) : v->ch.rx_hz;
++		uint32_t hz = v->state == RS_TX ? radio_tx_frequency(v) : rx_hz;
+ 		if (factory_frequency(hz, y + L->small->h, L->talk_y,
+ 		                      v->state == RS_TX ? ui_col.tx : ui_col.fg) != y + L->small->h) {
+ 			sb_init(&b, buf, sizeof buf);
+@@ -2003,6 +2009,10 @@ static bool monitor_air_fields(sbuf_t *b, const radio_view_t *v)
+ #if CONFIG_P25 || CONFIG_NXDN
+ 	if (!v->dmr.hear_all_latch)
+ 		return false;
++#if CONFIG_P25_TRUNK
++	if (v->ch.mode == RADIO_MODE_P25 && v->p25.trunk != RADIO_P25_TRUNK_OFF)
++		return false;	// The trunk row already carries the site NAC.
++#endif
+ 	uint32_t dst;
+ 	bool unit;
+ #if CONFIG_P25
+@@ -2041,6 +2051,49 @@ static bool monitor_air_fields(sbuf_t *b, const radio_view_t *v)
+ #endif
+ }
+ 
++#if CONFIG_P25_TRUNK
++// The site NAC stays valid across the voice grant, even before the first TDMA audio frame.
++// A search can still have the previous site's NAC, and zero itself is a valid decoded value.
++static void draw_p25_trunk(const radio_view_t *v, const ui_state_t *s, int y)
++{
++	const radio_p25_view_t *p = &v->p25;
++	const font_t *f = ui_layout.small;
++	int w = gfx_width();
++	(void)s;
++	char buf[48];
++	sbuf_t b;
++
++	sb_init(&b, buf, sizeof buf);
++	if (p->voice_hz) {
++		sb_str(&b, "VC ");
++		sb_freq(&b, p->voice_hz);
++		sb_chr(&b, ' ');
++	}
++	// A short panel has room for the active frequency and NAC only.
++	if (p->control_hz && (!p->voice_hz || w >= 200)) {
++		sb_str(&b, "CC ");
++		sb_freq(&b, p->control_hz);
++		sb_chr(&b, ' ');
++	}
++	sb_str(&b, "NAC ");
++	if (p->trunk == RADIO_P25_TRUNK_CONTROL || p->trunk == RADIO_P25_TRUNK_VOICE)
++		sb_hex(&b, p->control_nac, 3);
++	else
++		sb_str(&b, "---");
++
++	// Fit both frequencies to the inset portrait display without dropping the NAC.
++	int x = draw_chip_dmon(f, 0, y, w, v);
++	if (x + gfx_text_width(f, buf) > w && f->h > 12)
++		f = &font_aa_6x12;
++	if (x + gfx_text_width(f, buf) > w)
++		f = &font_5x8;
++	if (kawaii() || centered_home())
++		x += (w - x - gfx_text_width(f, buf)) / 2;
++	y += (ui_layout.small->h - f->h) / 2;
++	gfx_text(f, x, y, buf, ui_col.fg);
++}
++#endif
++
+ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+ {
+ 	const ui_layout_t *L = &ui_layout;
+@@ -2075,6 +2128,12 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+ 		}
+ 		return;
+ 	}
++#if CONFIG_P25_TRUNK
++	if (v->ch.mode == RADIO_MODE_P25 && v->p25.trunk != RADIO_P25_TRUNK_OFF) {
++		draw_p25_trunk(v, s, y);
++		return;
++	}
++#endif
+ 	sb_init(&b, buf, sizeof buf);
+ 	if (monitor_air_fields(&b, v)) {
+ 		char fit[48];
+@@ -3476,6 +3535,13 @@ static void draw_home_large(const radio_view_t *v, const ui_state_t *s)
+ 		}
+ 		return;
+ 	}
++#endif
++#if CONFIG_P25_TRUNK
++	if (v->ch.mode == RADIO_MODE_P25 && v->p25.trunk != RADIO_P25_TRUNK_OFF &&
++	    room >= L->medium->h + L->small->h) {
++		room -= L->small->h;
++		draw_p25_trunk(v, s, y + room);
++	}
+ #endif
+ 	if (monitor_air_fields(&b, v)) {
+ 		gfx_text_fit(L->small, buf, w, fit, sizeof fit);
+diff --git a/docs/spec/p25-trunking.md b/docs/spec/p25-trunking.md
+index 8d88c07..b8c4b9f 100644
+--- a/docs/spec/p25-trunking.md
++++ b/docs/spec/p25-trunking.md
+@@ -299,6 +299,10 @@ registered, "TG 201" when PTT can ask, "Wait" or "Queued" while a request waits,
+ refusal. The debug link's `p25_trunk` section has the follower's
+ view and the retune counters ([debuglink.md](debuglink.md) 3.7).
+ 
++Home reads the control frequency from the follower during search, control and voice. Only CONTROL and VOICE
++have a confirmed site NAC. A grant also supplies the voice frequency until return to control. These fields
++describe the selected channels and do not change the saved memory or the receive filter.
++
+ Not used yet: the fallback channel, an RX group list (`groups`), the system's `roam_dbm`.
+ 
+ Memory: the transmit side adds 120 bytes to the follower (lent with it) and 28 bytes to the radio task's copy of the
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 84ca568..b831299 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -361,6 +361,10 @@ silent.
+ 
+ ### P25 trunked channels
+ 
++Home shows the control frequency (CC) and the site's three-digit hexadecimal NAC. During a search,
++`NAC ---` means the site has not been confirmed. A received `000` is displayed as such. During a call,
++VC identifies the voice frequency. On narrow screens it takes the place of CC until the call ends.
++
+ On a radio that runs P25 trunking, a channel can belong to a P25 trunked system (Phase 1 voice channels). The system
+ (its control channels, its identity, your unit ID) and its channels come from a codeplug written
+ on a computer ([P25 and NXDN in the editor](04-programming.md#p25-and-nxdn)). A new system is listen only. The channel's settings show "P25T" as the mode.
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 0b0d125..610a5af 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -8611,6 +8611,7 @@ static void test_p25_trunk(void)
+ 	CHECK(hw.rx_hz == TS_CC1 && hw.rx_bw == RADIO_BW_12K5);
+ 	run(1500);
+ 	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && hw.rx_hz == TS_CC1 && sm.view.state == RS_IDLE);
++	CHECK(v->control_hz == TS_CC1 && !v->voice_hz && v->control_nac == TS_NAC);
+ 	p25t_view_text(buf, sizeof buf);
+ 	CHECK(strstr(buf, "p25t.built=1\np25t.on=1\np25t.state=2\np25t.cc=0\n") != NULL);
+ 	CHECK(strstr(buf, "p25t.nac=659\np25t.wacn=781824\np25t.sysid=755\np25t.rfss=1\np25t.site=7\n") != NULL);
+@@ -8655,6 +8656,7 @@ static void test_p25_trunk(void)
+ 			CHECK(strcmp(sm.view.air_dst_name, "Main Ops") == 0);
+ 	}
+ 	CHECK(tg_kept);
++	CHECK(v->control_hz == TS_CC1 && v->voice_hz == TS_VOICE && v->control_nac == TS_NAC);
+ 	CHECK(hw.rx_hz == TS_VOICE && v->trunk == RADIO_P25_TRUNK_VOICE && sm.view.state == RS_RX);
+ 	CHECK((v->flags & RADIO_P25_PLAYED) && v->dst == 201 && v->src == 1001 && hw.led[LED_GREEN]);
+ 	CHECK(strcmp(sm.view.air_dst_name, "Main Ops") == 0);
+@@ -8663,6 +8665,7 @@ static void test_p25_trunk(void)
+ 	site.grant_tg = 0;
+ 	run(600);
+ 	CHECK(!far_tx && hw.rx_hz == TS_CC1 && v->trunk == RADIO_P25_TRUNK_CONTROL && sm.view.state == RS_IDLE);
++	CHECK(v->control_hz == TS_CC1 && v->voice_hz == 0);
+ 	p25VoiceGetStats(&vs);
+ 	radio_p25_stats(&st);
+ 	CHECK(vs.rx_calls == 1 && vs.rx_in > 0 && st.trunk_retunes >= 2 && st.trunk_untuned == 0 && st.tx_calls == 0);
+@@ -8763,12 +8766,14 @@ static void test_p25_trunk(void)
+ 	site.cc_hz = TS_CC2;
+ 	run(5000);
+ 	CHECK(hw.rx_hz == TS_CC2 && v->trunk == RADIO_P25_TRUNK_CONTROL);
++	CHECK(v->control_hz == TS_CC2 && !v->voice_hz && v->control_nac == TS_NAC);
+ 	p25t_view_text(buf, sizeof buf);
+ 	CHECK(strstr(buf, "p25t.cc=1\n") != NULL && strstr(buf, "p25t.cc_lost=0\n") == NULL);
+ 
+ 	// Leave for an FM channel: the follower stops with the engine; back, it hunts from the start
+ 	req(RREQ_ZONE_POS, 0);
+ 	CHECK(!radio_p25_running() && !radio_p25_trunked() && v->trunk == RADIO_P25_TRUNK_OFF);
++	CHECK(!v->control_hz && !v->voice_hz && !v->control_nac);
+ 	CHECK(sm.view.ch.mode == RADIO_MODE_FM && hw.rx_hz == chans[1].rx_hz);
+ 	p25t_view_text(buf, sizeof buf);
+ 	CHECK(strstr(buf, "p25t.on=0\np25t.state=0\n") != NULL);
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 0e6fd05..9f75cb1 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -36,7 +36,7 @@
+ //   ysfrx:<call> / ysfrxend   start / end a YSF reception with a decoded source call sign
+ //   ysfdt:<dt>         configure the TX data type of the simulated YSF view
+ //   chkind:<n>,p25|nxdn|ysf|dstar|m17 sets the kind of stored channel n (as enabled in the build)
+-//   p25t:<state>[,<tg>] the channel on view is a trunked P25 one (CONFIG_P25_TRUNK builds), its follower in state
++//   p25t:<state>[,<tg>,<cc_hz>,<voice_hz>,<hex_nac>] a P25 trunk follower in state
+ //                       1 finding the system, 2 on the control channel, 3 following talk group tg
+ //   rx:<src>,<dst>,g|p[,name]   a DMR call starts (g = group, p = private to us); rxend ends it
+ //   call:<src>,<dst>,g|p        a 2 s call, then 1 s of quiet
+@@ -4043,8 +4043,9 @@ static bool run_token(char *t, char *err, size_t len)
+ 	}
+ #if CONFIG_P25_TRUNK
+ 	if (strcmp(t, "p25t") == 0) {
+-		unsigned st = 0, tg = 0;
+-		if (arg == NULL || sscanf(arg, "%u,%u", &st, &tg) < 1 || st > RADIO_P25_TRUNK_VOICE) {
++		unsigned st = 0, tg = 0, cc = 0, voice = 0, nac = 0x2a7;
++		if (arg == NULL || sscanf(arg, "%u,%u,%u,%u,%x", &st, &tg, &cc, &voice, &nac) < 1 ||
++		    st > RADIO_P25_TRUNK_VOICE || nac > 0xfff) {
+ 			snprintf(err, len, "bad %s", t);
+ 			return false;
+ 		}
+@@ -4053,6 +4054,9 @@ static bool run_token(char *t, char *err, size_t len)
+ 		view.ch.rx_only = true;
+ 		view.p25.flags = RADIO_P25_ON;
+ 		view.p25.trunk = (uint8_t)st;
++		view.p25.control_hz = cc;
++		view.p25.voice_hz = st == RADIO_P25_TRUNK_VOICE ? voice : 0;
++		view.p25.control_nac = (uint16_t)nac;
+ 		view.p25.dst = tg;
+ 		changed();
+ 		advance(100);
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 5f6fa61..995a76a 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -157,6 +157,14 @@ static const flow_t flows[] = {
+ 	// Dual watch with A on P25: the pane names the mode, no tone or bandwidth for it
+ 	{ "P25 dual watch: A in P25", "dlmode:p25", "quick 7", "dual=1 sel=A shows=P25 hides=No_tone hides=12.5k", 2, false },
+ #if CONFIG_P25_TRUNK
++	{ "P25 hunt hides the old NAC", "dlmode:p25 p25t:2,201,451012500,0,A27", "p25t:1,201,451025000,0,A27",
++	  "screen=home shows=CC_451.025 shows=NAC_--- hides=A27 hides=451.0125", 0, false },
++	{ "P25 control with a decoded zero NAC", "dlmode:p25", "p25t:2,201,416250000,0,000",
++	  "screen=home shows=CC_416.250 shows=NAC_000", 0, false },
++	{ "P25 site NAC and voice frequency during a grant", "dlmode:p25", "p25t:3,201,851006250,852018750,0B4",
++	  "screen=home shows=VC_852.01875 shows=NAC_0B4", 0, false },
++	{ "P25 voice returns to the control channel", "dlmode:p25 p25t:3,201,851006250,852018750,0B4",
++	  "p25t:2,201,851006250,852018750,0B4", "shows=CC_851.00625 shows=NAC_0B4 hides=852.01875", 0, false },
+ 	// A trunked channel: the talk line says what the follower does, never what PTT calls (it is receive only)
+ 	{ "P25 trunked home: finding the system", "dlmode:p25", "p25t:1", "screen=home shows=Finding_system hides=TG_1",
+ 	  0, false },
+@@ -3219,6 +3227,24 @@ int main(int argc, char **argv)
+ 	about_checks();
+ 	call_screen_checks();
+ 	heard_checks();
++#if CONFIG_P25_TRUNK
++	{
++		char err[256];
++		sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
++		if (!sim_run("dlmode:p25 p25t:3,201,851006250,852018750,B24 p25rx:1001,201 "
++			     "expect:shows=CC_851.00625 expect:shows=VC_852.01875 expect:shows=NAC_B24 "
++			     "expect:hides=453.625", err, sizeof err)) {
++			printf("FAIL P25 site details during a call: %s\n", err);
++			fails++;
++		}
++		sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
++		if (!sim_run("ok 7 2 down down down down down ok showhome dlmode:p25 p25t:2,201,416250000,0,02E "
++			     "expect:shows=CC_416.250 expect:shows=NAC_02E", err, sizeof err)) {
++			printf("FAIL P25 large text site details: %s\n", err);
++			fails++;
++		}
++	}
++#endif
+ 	station_checks();
+ 	vfo_split_dmr_checks();
+ #if CONFIG_CHANNEL_EDIT && CONFIG_DMR_CRC_DIAG

@@ -1,0 +1,138 @@
+diff --git a/core/debuglink/debuglink_view_air.c b/core/debuglink/debuglink_view_air.c
+index 21bb2d8..e282a0b 100644
+--- a/core/debuglink/debuglink_view_air.c
++++ b/core/debuglink/debuglink_view_air.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The air section: the air interface provider's receive counters (airp.*), the data service's TX queue
+ // (docs/spec/dmr-data.md 12), its post-TX guard, and zone sharing (docs/spec/zone-share.md). "airq.built=0" without
+ // the queue; "zs.built=0" without zone sharing
+@@ -21,7 +22,7 @@
+ void debuglink_view_air(dl_text_t *t)
+ {
+ #if CONFIG_AIR
+-	air_rx_counts_t rc;
++	air_rx_counts_t rc = { 0 };
+ 
+ 	// The air interface provider's receive side in the open P25 / NXDN session (hal_air.h air_rx_counts_t):
+ 	// airp.open=0 while none is open or the provider doesn't count
+@@ -30,6 +31,12 @@ void debuglink_view_air(dl_text_t *t)
+ 			"airp.copy_restarts=%u\n",
+ 			(unsigned)rc.records, (unsigned)rc.synced, (unsigned)rc.halves, (unsigned)rc.overruns,
+ 			(unsigned)rc.chunks, (unsigned)rc.copy_restarts);
++		if (rc.rf_levels) {
++			dl_text(t, "airp.rf.outer16=%d\nairp.rf.sync_o=%d\n", (int)rc.outer16, (int)rc.sync_o);
++		} else if (rc.sw_levels) {
++			dl_text(t, "airp.sw.locked=%u\nairp.sw.scale=%u\nairp.sw.offset=%d\nairp.sw.since_sync=%u\n",
++				(unsigned)rc.sw_locked, (unsigned)rc.sw_scale, (int)rc.sw_offset, (unsigned)rc.sw_since);
++		}
+ 		if (rc.lost_ms != 0) {
+ 			dl_text(t, "airp.copy_lost_ms=%u\nairp.copy_lost_regs=%x,%x,%x,%x\n", (unsigned)rc.lost_ms,
+ 				(unsigned)rc.lost_regs[0], (unsigned)rc.lost_regs[1], (unsigned)rc.lost_regs[2],
+diff --git a/drivers/modem/hrc_common/hrc6000_air.c b/drivers/modem/hrc_common/hrc6000_air.c
+index ca86dea..2beb7c4 100644
+--- a/drivers/modem/hrc_common/hrc6000_air.c
++++ b/drivers/modem/hrc_common/hrc6000_air.c
+@@ -759,6 +759,7 @@ static void rx_record(hrc6000_air_t *a, uint32_t t)
+ 		// the sender's deviation is not exact either. At once on a new signal, slowly while in step
+ 		int16_t o = hrc6000_air_sync_outer16(a->buf->raw, a->p->sync[a->sync_id].syms);
+ 
++		a->st.sync_o = o;
+ 		if (o >= a->outer_nom16 / 2 && o <= a->outer_nom16 * 2) {
+ 			a->outer16 = (int16_t)(a->since_sync > a->sync_per ? o : a->outer16 + (o - a->outer16) / 4);
+ 		}
+diff --git a/drivers/modem/hrc_common/hrc6000_air.h b/drivers/modem/hrc_common/hrc6000_air.h
+index b321bea..aaefacc 100644
+--- a/drivers/modem/hrc_common/hrc6000_air.h
++++ b/drivers/modem/hrc_common/hrc6000_air.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The HR_C6000's physical layer mode as an air interface provider (hal_air.h; docs/spec/modem-hrc6000.md 10). While a
+ // session is open it owns the chip in place of the DMR slot engine (halted): the board routes the three interrupt lines
+ // here and runs hrc6000_air_poll from its modem task, which calls the session's callback.
+@@ -85,6 +86,7 @@ typedef struct {
+ 
+ typedef struct {
+ 	uint32_t records;	// records read
++	int16_t sync_o;		// latest measured outer level x16, including rejected fits
+ 	uint32_t synced;	// ... with a sync detection
+ 	uint32_t rearms;	// the correlator re-armed (K records without a sync)
+ 	uint32_t gaps;		// chunks flagged AIR_CHUNK_GAP
+diff --git a/hal/hal_air.h b/hal/hal_air.h
+index 73cd63a..39d8a78 100644
+--- a/hal/hal_air.h
++++ b/hal/hal_air.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The air interface (docs/spec/air-interface.md): symbols with time stamps between a provider (a modem chip in its
+ // physical layer mode, or the soft modem on a board's sample taps) and the framer (core/air). It knows no mode. A
+ // mode describes what it needs as a profile; a provider says how well it fits and then moves symbols in air order.
+@@ -138,6 +139,11 @@ typedef struct {
+ 	uint32_t pcm_writes;	// PCM bursts accepted by the hardware
+ 	uint32_t pcm_drops;	// audio blocks discarded because the software ring was full
+ 	uint32_t pcm_gaps;	// incoming blocks after both the ring and hardware FIFO had run dry
++	bool rf_levels, sw_levels;
++	int16_t outer16, sync_o;		// hardware scale and last raw sync measurement
++	uint16_t sw_scale, sw_since;	// software slicer scale x256 and symbols since sync
++	int16_t sw_offset;		// software slicer offset x256
++	bool sw_locked;
+ } air_rx_counts_t;
+ 
+ // A provider. One session at a time: open ... close. The core stops the board's DMR stack before open (the provider
+diff --git a/platform/stm32f4/hrc/dmr_glue.c b/platform/stm32f4/hrc/dmr_glue.c
+index b3f4b08..aad2b4e 100644
+--- a/platform/stm32f4/hrc/dmr_glue.c
++++ b/platform/stm32f4/hrc/dmr_glue.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The HR_C6000 / HR_C5000 DMR glue the STM32F4 radios share (dmr_glue.h): the slot engine on the chip's three
+ // interrupt lines and the deferred event task that calls the DMR stack (docs/spec/dmr-modem.md 6).
+ //
+@@ -1113,6 +1114,18 @@ static bool air_rx_counts(air_rx_counts_t *c)
+ 	}
+ 	*c = (air_rx_counts_t){ .records = AIR->st.records, .synced = AIR->st.synced, .halves = AIR->st.halves,
+ 				.overruns = AIR->st.overruns + AIR->st.rx_overflow, .chunks = AIR->st.chunks };
++	// Only the active provider has meaningful levels. The copy path bypasses the chip slicer.
++	if (AIR->rx_copy && AIR->sm != NULL) {
++		c->sw_levels = true;
++		c->sw_scale = AIR->sm->scale;
++		c->sw_offset = AIR->sm->off;
++		c->sw_since = AIR->sm->since_sync;
++		c->sw_locked = AIR->sm->locked;
++	} else if (!AIR->rx_copy) {
++		c->rf_levels = true;
++		c->outer16 = AIR->outer16;
++		c->sync_o = AIR->st.sync_o;
++	}
+ #if HRC6000_AIR_PROMPT_PCM
+ 	c->prompt_pcm = AIR->rx_copy && air_prompt_task != NULL;
+ 	c->pcm_writes = air_prompt.writes;
+diff --git a/tests/host/hrc6000AirTest.c b/tests/host/hrc6000AirTest.c
+index 766a3a8..dd2ca53 100644
+--- a/tests/host/hrc6000AirTest.c
++++ b/tests/host/hrc6000AirTest.c
+@@ -625,7 +625,7 @@ static void test_reassembly(void)
+ 	rand_stream(12);
+ 	level = LEVEL_HOT;
+ 	deliver(0, true, 0);
+-	CHECK(AIR->outer16 == 28 * 16);
++	CHECK(AIR->outer16 == 28 * 16 && AIR->st.sync_o == 28 * 16);
+ 	deliver(1, false, 0);
+ 	int bad = 0;
+ 	for (int i = 0; i < 288; i++) {
+@@ -640,6 +640,7 @@ static void test_reassembly(void)
+ 	}
+ 	deliver(6, true, 0);
+ 	CHECK(AIR->outer16 == 28 * 16 + (20 * 16 - 28 * 16) / 4);
++	CHECK(AIR->st.sync_o == 20 * 16);
+ 	// A detection whose symbols are not the pattern's levels (noise) leaves it
+ 	int16_t before = AIR->outer16;
+ 	t_us += 30000;
