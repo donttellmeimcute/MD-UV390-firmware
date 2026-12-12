@@ -24,6 +24,7 @@ STM32_SUBMODULES = ("cmsis-core", "cmsis-device-f4", "stm32f4xx-hal-driver", "ti
 BUILD_FEATURES = {
     "CONFIG_MONITOR_SCAN": "y",
     "CONFIG_CW": "y",
+    "CONFIG_SATELLITE_TLE": "y",
     "CONFIG_DSTAR": "y",
     "CONFIG_DSTAR_TX_EQ": "y",
     "CONFIG_M17": "y",
@@ -88,8 +89,8 @@ def package_variant(tree, out, power, commit, git_time, jobs, env):
     if env.get("CONFIG_AIR_RAW") == "y" and "AIR_RAW" not in manifest["features"].split(","):
         raise SystemExit("Diagnostic image missing AIR_RAW")
     if (manifest["board"] != BOARD or manifest["build_options"]["POWER"] != power
-            or not {"MONITOR_SCAN", "CW"}.issubset(manifest["features"].split(","))):
-        raise SystemExit(f"The {power} package is missing its standard signal tools or has the wrong board")
+            or not {"MONITOR_SCAN", "CW", "SATELLITE_TLE"}.issubset(manifest["features"].split(","))):
+        raise SystemExit(f"The {power} package is missing its standard tools or has the wrong board")
 
 
 def main():

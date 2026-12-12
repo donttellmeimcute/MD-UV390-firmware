@@ -64,6 +64,10 @@ Morse ofrece **práctica por el altavoz**, decodificación de **envolventes RF c
 
 Las pruebas del controlador real con registros y pines simulados verifican ambas potencias, el bloqueo RX y la manipulación de tonos sin abrir el micrófono antes de apagar el amplificador. Las pruebas del núcleo cubren decodificación, práctica y cancelación. La sensibilidad, el audio y la desviación RF siguen pendientes de medición en radios físicos. Para una compilación personalizada, `CONFIG_MONITOR_SCAN=n` y `CONFIG_CW=n` permiten retirar cada módulo por separado; `build.py` genera las imágenes estándar con ambos incluidos.
 
+### Satellite Tracking
+
+Entra a **Herramientas → Satélite** para consultar pases y compensar Doppler en FM. Está incluido tanto en la imagen 5 W (MD-UV380/390 y RT3S de la misma placa) como en la 10 W. Instala datos TLE recientes con `tools/satellite_tle.py` desde el árbol preparado en `.build/firmware`. El manual de ese árbol está en `docs/user/18-satellite.md`. En radios sin GPS, configura la fuente de posición y proporciona una hora UTC válida mediante el enlace a la computadora. Falta la prueba en radios físicos.
+
 ## Estado
 
 Incluye FM, DMR, P25, NXDN y YSF, además de M17 y D-STAR experimentales. M17 usa el decodificador de punto fijo de Codec 2 para caber en la RAM del STM32. El HR_C6000 aproxima en TX los pulsos de M17 y D-STAR con su filtro de DMR. Los tiempos de procesamiento y la interoperabilidad por RF de ambos modos quedan pendientes de comprobar en el TYT. En estas imágenes están desactivados la red USB, SFR y el repetidor de dúplex dividido para dejar memoria al firmware. Se conserva el puerto USB CDC para el CPS y hotspot.
