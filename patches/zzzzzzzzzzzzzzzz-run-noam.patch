@@ -1,0 +1,19 @@
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -660,7 +660,7 @@
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ boardBandTest.c
+ 
+ run: run-core
+-run-core: radioCoreTest radioCoreTestNoVfoDmr radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestNxdnScrambler radioCoreTestP25Nxdn radioCoreTestYsf radioCoreTestM17 radioCoreTestM17Up radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest radioListenBandsTestMonitor inputTest switchFollowTest aprsRadioTest aprsRadioMdcTest quadratureTest serialmicTest miclevelTest resampleTest \
++run-core: radioCoreTest radioCoreTestNoVfoDmr radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestNxdnScrambler radioCoreTestP25Nxdn radioCoreTestYsf radioCoreTestM17 radioCoreTestM17Up radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoAm radioFeaturesTestNoDual roamTest radioListenBandsTest radioListenBandsTestMonitor inputTest switchFollowTest aprsRadioTest aprsRadioMdcTest quadratureTest serialmicTest miclevelTest resampleTest \
+           rx2LinkTest keyassignTest powerSwitchTest powerKeyTest boardBandTest batteryTest aesTest voiceCipherTest
+ 	./aprsRadioTest
+ 	./aprsRadioMdcTest
+@@ -677,6 +677,7 @@
+ 	./radioCoreTestAprs
+ 	./radioCoreTestAprsDmr
+ 	./radioFeaturesTest
++	./radioFeaturesTestNoAm
+ 	./radioFeaturesTestNoDual
+ 	./roamTest
+ 	./radioListenBandsTest
