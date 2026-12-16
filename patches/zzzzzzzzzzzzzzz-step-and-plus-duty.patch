@@ -1,0 +1,181 @@
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -11021,7 +11021,6 @@
+ #endif
+ 		break;
+ 	}
+-#if CONFIG_AM_RX
+ 	case RREQ_VFO_STEP_SIZE:
+ 		if ((req->arg == 0 || (req->arg >= 1000 && req->arg <= 1000000)) && (uint32_t)req->arg != sm->vfo_step_set) {
+ 			sm->vfo_step_set = (uint32_t)req->arg;
+@@ -11031,7 +11030,6 @@
+ 			changed(sm);
+ 		}
+ 		break;
+-#endif
+ 	case RREQ_PTT:
+ 		if (sm->standby && req->arg != 0)
+ 			break;	// soft off: no transmission until the UI wakes it (a PTT release still goes through)
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -529,7 +529,7 @@
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS_AFSK=0 -o $@ $(RCAPRSD) -lm
+ 
+ # The everyday features (scan, beeps, battery, TOT warning, BCL, roger beep, 1750 Hz burst, VOX, battery saving)
+-TESTS   += radioFeaturesTest
++TESTS   += radioFeaturesTest radioFeaturesTestNoAm
+ RFTEST  := radioFeaturesTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_keys.c $(CORE)/radio/tones.c $(RFEAT) $(CORE)/dmr/call/dmr_call.c $(CORE)/dmr/fec/dmrCach.c \
+            $(CORE)/dmr/call/dmr_lc.c $(CORE)/dmr/fec/dmrFec.c $(CORE)/dmr/ambe/ambeVoice.c $(CORE)/dmr/ambe/ambeFec.c \
+            $(CORE)/dmr/dmrPrivacy.c $(CORE)/dmr/dmrAes.c sim/dmr_sim_modem.c $(CORE)/dmr/dmrData.c $(CORE)/dmr/dmrDataService.c \
+@@ -539,7 +539,8 @@
+ 
+ # CONFIG_NET_USRP without the gateway: only the radio core's half (host audio PTT, the shared stream) is tested here;
+ # the network half is usrpNetTest
+-radioFeaturesTest: $(RFTEST) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(wildcard $(CORE)/usbaudio/*.h)
++radioFeaturesTestNoAm: CFLAGS += -UCONFIG_AM_RX -DCONFIG_AM_RX=0
++radioFeaturesTest radioFeaturesTestNoAm: $(RFTEST) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(wildcard $(CORE)/usbaudio/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -DCONFIG_RSSI_GRAPH=1 -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_HOTSPOT=0 -DCONFIG_APRS=0 \
+ 		-DCONFIG_NET_USRP=1 -o $@ $(RFTEST) -lm
+ 
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -1838,6 +1838,22 @@
+ }
+ #endif
+ 
++static void test_vfo_step_setting(void)
++{
++	start();
++	req(RREQ_VFO_SET, 146000000);
++	req(RREQ_VFO_STEP_SIZE, 5000);
++	CHECK(!sm.view.vfo_step_auto && sm.view.vfo_step_hz == 5000);
++	settings_t saved;
++	settings_read(&saved);
++	CHECK(saved.vfo_step_hz == 5000);
++	req(RREQ_VFO_STEP, 1);
++	CHECK(sm.view.ch.rx_hz == 146005000);
++	req(RREQ_VFO_STEP_SIZE, 0);
++	settings_read(&saved);
++	CHECK(saved.vfo_step_hz == 0 && sm.view.vfo_step_auto && sm.view.vfo_step_hz == 12500);
++}
++
+ static void test_vfo_scan(void)
+ {
+ 	start();
+@@ -5323,6 +5339,7 @@
+ #if CONFIG_TONE_SCAN
+ 	test_tone_scan();
+ #endif
++	test_vfo_step_setting();
+ 	test_vfo_scan();
+ 	test_scan_boundaries_and_leds();
+ #if CONFIG_FM && CONFIG_BEEP
+--- a/boards/uv380_family/backlight_uvf.h
++++ b/boards/uv380_family/backlight_uvf.h
+@@ -27,9 +27,11 @@
+ 	}
+ #if defined(RFOUNDRY_POWER_10W) && RFOUNDRY_POWER_10W
+ 	// PC6 still toggles at 70% on the Plus, but the light goes dark.
+-	// Map the lit steps to the tested range without rounding to whole percentages.
+-	const uint32_t minimum = UVF_BL_PERIOD * 80u / 100u;
+-	return (uint16_t)(minimum + ((percent - 1u) * (UVF_BL_PERIOD - minimum) + 49u) / 99u);
++	// First lit compare measured on the Plus (#14). Keep idle dimming visible.
++	const uint32_t minimum = 1271u;
++	if (percent <= 10)
++		return (uint16_t)minimum;
++	return (uint16_t)(minimum + (percent - 10u) * (UVF_BL_PERIOD - minimum) / 90u);
+ #else
+ 	return (uint16_t)((uint32_t)percent * UVF_BL_PERIOD / 100u);
+ #endif
+--- a/boards/uv380_family/tests/backlightTest.c
++++ b/boards/uv380_family/tests/backlightTest.c
+@@ -24,10 +24,10 @@
+ 	// Equivalence partitions: off, lit below one percent of a count, a middle level, fully on, values above 100
+ 	CHECK(uvf_bl_compare(0) == 0);
+ #if defined(RFOUNDRY_POWER_10W) && RFOUNDRY_POWER_10W
+-	CHECK(uvf_bl_compare(1) == 1440);
+-	CHECK(uvf_bl_compare(50) == 1618);
+-	CHECK(uvf_bl_compare(70) > 1440);
+-	CHECK(uvf_bl_compare(99) == 1796);
++	CHECK(uvf_bl_compare(1) == 1271);
++	CHECK(uvf_bl_compare(50) == 1506);
++	CHECK(uvf_bl_compare(20) == 1329);
++	CHECK(uvf_bl_compare(99) == 1794);
+ #else
+ 	CHECK(uvf_bl_compare(1) == 18);
+ 	CHECK(uvf_bl_compare(50) == 900);
+@@ -55,9 +55,10 @@
+ 		CHECK((p >= 100) == (c == UVF_BL_PERIOD));
+ 		if (p > 0 && p < 100) {
+ #if defined(RFOUNDRY_POWER_10W) && RFOUNDRY_POWER_10W
+-			CHECK(c >= 1440 && c > prev);
+-			if (p > 1)
+-				CHECK(c - prev == 3 || c - prev == 4);
++			if (p <= 10)
++				CHECK(c == 1271);
++			else
++				CHECK(c - prev == 5 || c - prev == 6);
+ #else
+ 			CHECK(c * 100u == p * UVF_BL_PERIOD);
+ #endif
+--- a/boards/uv380_family/display_uvf.c
++++ b/boards/uv380_family/display_uvf.c
+@@ -206,10 +206,16 @@
+ 	TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;
+ }
+ 
+-// 0 = off, 100 or more = fully on, otherwise PWM duty in percent
+-static void set_backlight(uint8_t percent)
+-{
+-	uint16_t cmp = uvf_bl_compare(percent);
++#if CONFIG_BACKLIGHT_TEST
++static uint16_t bl_compare;
++static uint16_t backlight_raw(void) { return bl_compare; }
++#endif
++
++static void set_backlight_raw(uint16_t cmp)
++{
++#if CONFIG_BACKLIGHT_TEST
++	bl_compare = cmp >= UVF_BL_PERIOD ? UVF_BL_PERIOD : cmp;
++#endif
+ 
+ 	if (!ready || cmp == 0 || cmp >= UVF_BL_PERIOD) {
+ 		if (bl_running) {
+@@ -222,6 +228,11 @@
+ 	if (!bl_running) {
+ 		bl_dma_start();
+ 	}
++}
++
++static void set_backlight(uint8_t percent)
++{
++	set_backlight_raw(uvf_bl_compare(percent));
+ }
+ 
+ // ---- hal_display_t ----
+@@ -266,6 +277,11 @@
+ 	.init = init,
+ 	.flush_indexed = flush,
+ 	.set_backlight = set_backlight,
++#if CONFIG_BACKLIGHT_TEST
++	.backlight_raw_max = UVF_BL_PERIOD,
++	.set_backlight_raw = set_backlight_raw,
++	.backlight_raw = backlight_raw,
++#endif
+ };
+ 
+ uint8_t uvf_display_panel_type(void)
+--- a/docs/spec/hardware-mduv380.md
++++ b/docs/spec/hardware-mduv380.md
+@@ -170,8 +170,9 @@
+   10 W image does not require it, or a Plus without the marker could never transmit. A wrong guess swaps the backlight
+   and the PA band select, so confirm on both kinds of radio before relying on it.
+ - Backlight: PD8 (5 W) or PC6 (10 W), active high. The 5 W image keeps linear duty. On the Plus 10 W,
+-  70% duty was dark and 80% was lit. Brightness 1–100 uses 80–100% duty, including idle dimming.
+-  Zero remains off. The exact turn-on threshold is unknown.
++  1260 counts was dark and 1271 was the first lit value measured on the test unit (#14).
++  Brightness 10–100 maps to 1271–1800 counts. Lower nonzero levels use 1271 and zero stays off.
++  With CONFIG_BACKLIGHT_TEST enabled, use Settings > Advanced > Backlight tests to check raw duty.
+ 
+ [radios.md](radios.md) lists HX8302A (unverified).
+ 
