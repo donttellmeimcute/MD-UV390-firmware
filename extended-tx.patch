@@ -1,0 +1,141 @@
+diff --git a/boards/mduv380/board.c b/boards/mduv380/board.c
+index c929878..2076b31 100644
+--- a/boards/mduv380/board.c
++++ b/boards/mduv380/board.c
+@@ -114,9 +114,9 @@ static bool rx_ext_on;
+ #endif
+ 
+-enum { MANUAL_FM_BAND = 2 };
++enum { EXTENDED_TX_BAND = 2 };
+ static const band_t bands[] = {
+ 	{ 136000000, 174000000, true },
+ 	{ 400000000, 480000000, true },
+-	[MANUAL_FM_BAND] = { 200000000, 260000000, true },	// AT1846S middle band, manual FM only
++	[EXTENDED_TX_BAND] = { 200000000, 260000000, true },	// AT1846S middle band, reduced drive
+ #if CONFIG_RX_EXT
+ 	// Receive only past the rated bands, while the user turns it on: the AT1846S data sheet. Keep these last
+@@ -184,5 +184,5 @@ const board_t board = {
+ 	.caps = CAP_KEYPAD | CAP_ENCODER | CAP_VOLUME_POT | (CONFIG_GPS ? CAP_GPS : 0) | (CONFIG_DMR ? CAP_DMR : 0),
+ 	.bands = bands,
+-	.manual_fm_tx_band = &bands[MANUAL_FM_BAND],
++	.extended_tx_band = &bands[EXTENDED_TX_BAND],
+ 	.band_count = sizeof(bands) / sizeof(bands[0]),
+ #if CONFIG_RX_EXT
+diff --git a/boards/uv380_family/radio_uvf.c b/boards/uv380_family/radio_uvf.c
+index ba54c38..b68c14d 100644
+--- a/boards/uv380_family/radio_uvf.c
++++ b/boards/uv380_family/radio_uvf.c
+@@ -1034,9 +1034,9 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 
+ 	uvf_cal_point_t cal;
+-	bool extended = board_manual_fm_tx_only(hz);
++	bool extended = board_extended_tx(hz);
+ 	bool calibrated = uvf_cal_at(extended ? 174000000u : hz, &cal) && cal.valid;
+ 	if (extended) {
+ 		// The VHF path has no power calibration in the AT1846S middle band.
+-		if (!calibrated || r.mode != RADIO_MODE_FM)
++		if (!calibrated)
+ 			return false;
+ 		power = 0;
+@@ -1052,5 +1052,8 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 		// burst); each burst is keyed from the modem's RF TX interrupt (uvf_rf_dmr_switch)
+ 		int32_t dmr_offset = bw == RADIO_BW_25K ? UVF_TX_OFFSET_HZ_25K : UVF_TX_OFFSET_HZ_12K5;
++		uint32_t errors = r.bus_errors;
+ 		count(hrc_set_mod_gain(&r.modem, cal.dmr_i, cal.dmr_q));
++		if (extended && errors != r.bus_errors)
++			return false;
+ 		r.dmr_tx_hz = (uint32_t)((int32_t)hz + dmr_offset);
+ 		r.dmr_tx_r05 = at1846s_r05(r.rf.spur, hz);
+@@ -1068,4 +1071,6 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 		r.ku = pa_keyup_drives(kb, (uint16_t)drive, top, ref, DAC_MAX);
+ #endif
++		if (extended && r.ku.boost > drive)
++			r.ku.boost = (uint16_t)drive;
+ 		r.key_ns = pa_keyup_steps(r.key_pt, pa_keyup_points(&r.ku, r.key_pt), DMR_KEY_INT_AHEAD_US, DMR_KEY_MIN_US,
+ 					  r.key_st);
+diff --git a/hal/board.h b/hal/board.h
+index a6909de..6f71009 100644
+--- a/hal/board.h
++++ b/hal/board.h
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The board descriptor: everything the core may know about the radio it runs on.
+ // Core code reads this at run time; it never tests a radio define.
+@@ -75,4 +76,5 @@ typedef struct {
+ 	uint8_t rx_ext_count;
+ 	bool *rx_ext_on;
++	const band_t *extended_tx_band; // optional multimode band with reduced PA drive
+ 	const band_t *manual_fm_tx_band; // optional band where only manual FM PTT may transmit
+ 	uint8_t power_count;
+@@ -196,4 +198,10 @@ static inline bool board_nfm_rx_only(uint32_t hz)
+ }
+ 
++static inline bool board_extended_tx(uint32_t hz)
++{
++	const band_t *band = board.extended_tx_band;
++	return band != NULL && hz >= band->lo_hz && hz <= band->hi_hz;
++}
++
+ static inline bool board_manual_fm_tx_only(uint32_t hz)
+ {
+diff --git a/tests/host/radioListenBandsTest.c b/tests/host/radioListenBandsTest.c
+index 9912cb3..a3c69db 100644
+--- a/tests/host/radioListenBandsTest.c
++++ b/tests/host/radioListenBandsTest.c
+@@ -112,5 +112,5 @@ static bool r_rx_am(uint32_t hz, radio_bw_t bw)
+ static bool r_rx_am_vfo_ok(uint32_t hz)
+ {
+-	return !hw.am_unsupported && board_in_band(hz, true) && !board_manual_fm_tx_only(hz);
++	return !hw.am_unsupported && board_in_band(hz, true) && !board_extended_tx(hz);
+ }
+ static bool r_tx(uint32_t hz, radio_bw_t bw, uint8_t p, const subtone_t *t)
+@@ -199,5 +199,5 @@ const board_t board = {
+ 	.rx_ext_on = &extended_rx,
+ 	.nfm_rx_band = &bands[4],
+-	.manual_fm_tx_band = &bands[5],
++	.extended_tx_band = &bands[5],
+ 	.bcast_rx_band = &bands[3],
+ 	.bcast = &fake_bcast,
+@@ -1186,5 +1186,6 @@ static void test_bench_tx_band(void)
+ 	for (uint32_t hz = 200000000u; hz <= 260000000u; hz += 12500u) {
+ 		CHECK(board_in_band(hz, false) && board_in_band(hz, true));
+-		CHECK(board_manual_fm_tx_only(hz) && !radio_sm_hotspot_freq_ok(hz, hz));
++		CHECK(board_extended_tx(hz) && !board_manual_fm_tx_only(hz));
++		CHECK(radio_sm_hotspot_freq_ok(hz, hz));
+ 	}
+ 
+@@ -1200,7 +1201,10 @@ static void test_bench_tx_band(void)
+ 	CHECK(sm.view.ch.mode == RADIO_MODE_DMR);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_MODE && hw.tx_calls == 1);
++	run(100);
++	CHECK(sm.view.state != RS_TX_DENIED && sim.tx_begins > 0);
++	CHECK(hw.tx_calls == 2 && hw.tx_hz == 227500000);
+ 	ptt(false);
+ 
++	run(1500);	// Let the digital call finish its hang time before switching back to FM.
+ 	req(RREQ_MODE, RADIO_MODE_FM);
+ 	req(RREQ_VFO_SET, 200000000);
+@@ -1208,5 +1212,5 @@ static void test_bench_tx_band(void)
+ 	CHECK(hw.rx_hz == 200000000);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX && hw.tx_calls == 2 && hw.tx_hz == 200000000);
++	CHECK(sm.view.state == RS_TX && hw.tx_calls == 3 && hw.tx_hz == 200000000);
+ 	ptt(false);
+ 
+@@ -1215,5 +1219,5 @@ static void test_bench_tx_band(void)
+ 	run(100);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX && hw.tx_calls == 3 && hw.tx_hz == 260000000);
++	CHECK(sm.view.state == RS_TX && hw.tx_calls == 4 && hw.tx_hz == 260000000);
+ 	ptt(false);
+ 
+@@ -1222,5 +1226,5 @@ static void test_bench_tx_band(void)
+ 	CHECK(hw.rx_hz == 260012500);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_BAND && hw.tx_calls == 3);
++	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_BAND && hw.tx_calls == 4);
+ 	ptt(false);
+ }

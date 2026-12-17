@@ -44,7 +44,7 @@ def revision(tree, *args):
     return subprocess.check_output(("git", *args), cwd=tree, text=True).strip()
 
 
-def prepare(extended_fm=False):
+def prepare(extended_fm=False, extended_tx=False):
     source = WORK / "dm32-source"
     tree = WORK / "firmware"
     if not (source / ".git").is_dir():
@@ -69,20 +69,22 @@ def prepare(extended_fm=False):
         *(f"third_party/{name}" for name in STM32_SUBMODULES), cwd=tree)
     for patch in sorted((ROOT / "patches").glob("*.patch")):
         run("git", "apply", "-C1" if patch.name.startswith("01-") else "--binary", patch, cwd=tree)
-    if extended_fm:
+    if extended_fm or extended_tx:
         run("git", "apply", "--binary", ROOT / "extended-fm.patch", cwd=tree)
+    if extended_tx:
+        run("git", "apply", "--binary", ROOT / "extended-tx.patch", cwd=tree)
     run(sys.executable, "tools/i18n.py", "--sync", cwd=tree)
     shutil.copyfile(ROOT / "AUTHORS", tree / "AUTHORS")
     return source, tree
 
 
-def package_variant(tree, out, power, commit, git_time, jobs, env, extended_fm=False):
-    version = commit[:8] + ("-xfm" if extended_fm else "")
+def package_variant(tree, out, power, commit, git_time, jobs, env, extended_fm=False, extended_tx=False):
+    version = commit[:8] + ("-xtx" if extended_tx else "-xfm" if extended_fm else "")
     build = f"build/uv390-{power}"
     if env.get("CONFIG_AIR_RAW") == "y":
         build += "-air-raw"
-    if extended_fm:
-        build += "-ext-fm"
+    if extended_fm or extended_tx:
+        build += "-ext-tx" if extended_tx else "-ext-fm"
     suffix = "-10w" if power == "10w" else ""
     run("make", "--no-print-directory", "-s", f"-j{jobs}", f"BOARD={BOARD}", f"POWER={power}",
         f"BUILD={build}", f"GITVERSION={version}", "GITDIRTY=", f"RFOUNDRY_GIT_TIME={git_time}",
@@ -105,7 +107,9 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--air-raw", action="store_true", help="build the optional AIR_RAW diagnostic image")
-    parser.add_argument("--extended-fm", action="store_true", help="experimental manual narrow FM, 200-260 MHz")
+    extended = parser.add_mutually_exclusive_group()
+    extended.add_argument("--extended-tx", action="store_true", help="experimental multimode RX/TX, 200-260 MHz")
+    extended.add_argument("--extended-fm", action="store_true", help="experimental manual narrow FM, 200-260 MHz")
     args = parser.parse_args()
     compiler = shutil.which(args.cross + "gcc")
     if compiler is None:
@@ -115,17 +119,17 @@ def main():
 
     if args.air_raw:
         BUILD_FEATURES.update(CONFIG_AIR_RAW="y", CONFIG_DEBUGLINK="y")
-    source, tree = prepare(args.extended_fm)
+    source, tree = prepare(args.extended_fm, args.extended_tx)
     commit = revision(ROOT, "rev-parse", "HEAD")
     git_time = revision(ROOT, "show", "-s", "--format=%ct", commit)
     run("git", "fetch", "-q", "--depth=1", ROOT, commit, cwd=tree)
     env = {**os.environ, **BUILD_FEATURES, "CROSS": str(Path(compiler).absolute())[:-3]}
     out = args.out.resolve() / "air-raw" if args.air_raw else args.out.resolve()
-    if args.extended_fm:
-        out /= "extended-fm"
+    if args.extended_fm or args.extended_tx:
+        out /= "extended-tx" if args.extended_tx else "extended-fm"
     powers = (args.power,) if args.power else POWER_OPTIONS
     for power in powers:
-        package_variant(tree, out, power, commit, git_time, args.jobs, env, args.extended_fm)
+        package_variant(tree, out, power, commit, git_time, args.jobs, env, args.extended_fm, args.extended_tx)
 
     shutil.copyfile(source / "LICENSE", out / "LICENSE-GPL.txt")
     shutil.copyfile(tree / "LICENSE", out / "LICENSE-RadioFoundry.txt")
@@ -140,7 +144,8 @@ def main():
     provenance = {"port": commit, "dm32-nxdn-p25": SOURCE_COMMIT,
                   "shared_enhancements": SHARED_ENHANCEMENTS_COMMIT, "radiofoundry": RFOUNDRY_COMMIT,
                   "arm_gcc": subprocess.check_output((compiler, "--version"), text=True).splitlines()[0],
-                  "power": powers, "feature_overrides": BUILD_FEATURES, "extended_fm": args.extended_fm, "radio_tested": False}
+                  "power": powers, "feature_overrides": BUILD_FEATURES, "extended_fm": args.extended_fm,
+                  "extended_tx": args.extended_tx, "radio_tested": False}
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 
