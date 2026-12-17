@@ -65,7 +65,28 @@ Desde el VFO, **Tools → Scan → Start scan** recorre todas las bandas de rece
 | Bandas nominales | 136–174 y 400–480 MHz |
 | RX past bands activado | 134–174, 200–260 y 400–520 MHz |
 
-Estos límites corresponden a las ventanas de la [hoja de datos del AT1846S, tabla 5-1](https://file.elecfans.com/web1/M00/E4/B5/pIYBAGBIcWGAfo0qAAf9v-_4Cfg792.pdf#page=6). Este hardware no cubre continuamente 16–1120 MHz. La sensibilidad fuera de las bandas nominales depende de los filtros y la antena, y requiere validación en banco. El escaneo conserva el modo elegido al recorrer las bandas, y cancelarlo restaura la frecuencia, el modo y el desplazamiento TX iniciales. La transmisión mantiene sus límites de 136–174 y 400–480 MHz.
+Estos límites corresponden a las ventanas de la [hoja de datos del AT1846S, tabla 5-1](https://file.elecfans.com/web1/M00/E4/B5/pIYBAGBIcWGAfo0qAAf9v-_4Cfg792.pdf#page=6). Este hardware no cubre continuamente 16–1120 MHz. La sensibilidad fuera de las bandas nominales depende de los filtros y la antena, y requiere validación en banco. El escaneo conserva el modo elegido al recorrer las bandas, y cancelarlo restaura la frecuencia, el modo y el desplazamiento TX iniciales. En la imagen estándar, la transmisión mantiene sus límites de 136–174 y 400–480 MHz.
+
+### FM fuera de banda nominal en la imagen experimental
+
+La opción `python3 build.py --extended-fm` genera una imagen separada con el sufijo
+`-xfm`. Habilita 200–260 MHz para recepción y PTT manual en FM estrecha (12,5 kHz), incluso con
+**RX past bands** desactivado. Elige FM en el VFO o una memoria autorizada para TX. Se conservan los bloqueos
+de los canales de solo recepción, de los modos digitales y del hotspot en ese intervalo. La compilación
+normal conserva sus límites anteriores.
+
+El equipo requiere datos de calibración válidos y limita la excitación del amplificador. La potencia indicada
+en pantalla no es una medida de salida en este intervalo. La sensibilidad, la potencia y las emisiones
+espurias están pendientes de medición. Verifica el equipo en banco con carga de 50 Ω y analizador antes
+de usar una antena. Transmite únicamente en las frecuencias y condiciones autorizadas.
+El AT1846S no admite la parte del intervalo solicitado por encima de 260 MHz hasta 350 MHz.
+
+### Confirmación de sala WIRES-X
+
+El equipo envía la orden de conectar o desconectar una vez. Acepta el acuse del nodo o un informe
+de estado que confirme la sala solicitada o la desconexión. Si a los seis segundos de terminar la transmisión
+falta la confirmación y el equipo sigue libre en la misma frecuencia, envía una sola consulta **Buscar nodo**.
+**Sin respuesta** significa que el equipo no pudo confirmar el resultado. El nodo puede haber aplicado la orden.
 
 ### Frequency Scan y Morse de serie
 

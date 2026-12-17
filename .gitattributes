@@ -1,0 +1,3 @@
+# Preserve indentation in unified diff context lines.
+patches/*.patch -whitespace
+extended-fm.patch -whitespace

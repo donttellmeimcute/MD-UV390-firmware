@@ -1,0 +1,138 @@
+diff --git a/boards/mduv380/board.c b/boards/mduv380/board.c
+index 5307614..c929878 100644
+--- a/boards/mduv380/board.c
++++ b/boards/mduv380/board.c
+@@ -114,11 +114,12 @@ static bool rx_ext_on;
+ #endif
+ 
++enum { MANUAL_FM_BAND = 2 };
+ static const band_t bands[] = {
+ 	{ 136000000, 174000000, true },
+ 	{ 400000000, 480000000, true },
++	[MANUAL_FM_BAND] = { 200000000, 260000000, true },	// AT1846S middle band, manual FM only
+ #if CONFIG_RX_EXT
+ 	// Receive only past the rated bands, while the user turns it on: the AT1846S data sheet. Keep these last
+ 	{ 134000000, 136000000, false },
+-	{ 200000000, 260000000, false },
+ 	{ 480000000, 520000000, false },
+ #endif
+@@ -183,7 +184,8 @@ const board_t board = {
+ 	.caps = CAP_KEYPAD | CAP_ENCODER | CAP_VOLUME_POT | (CONFIG_GPS ? CAP_GPS : 0) | (CONFIG_DMR ? CAP_DMR : 0),
+ 	.bands = bands,
++	.manual_fm_tx_band = &bands[MANUAL_FM_BAND],
+ 	.band_count = sizeof(bands) / sizeof(bands[0]),
+ #if CONFIG_RX_EXT
+-	.rx_ext_count = 3,
++	.rx_ext_count = 2,
+ 	.rx_ext_on = &rx_ext_on,
+ #endif
+diff --git a/boards/uv380_family/radio_uvf.c b/boards/uv380_family/radio_uvf.c
+index 969e2d3..ba54c38 100644
+--- a/boards/uv380_family/radio_uvf.c
++++ b/boards/uv380_family/radio_uvf.c
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+-// Copyright (c) 2026 lyra XE1POC
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // UV380 family radio: AT1846S (I2C3) + HR_C6000 (bit-banged config SPI, voice SPI2) + RF path GPIOs + APC DAC +
+ // calibration. FM receive and transmit (docs/spec/hardware-dm1701.md 4-8, 12; docs/spec/modem-hrc6000.md 3, 8), and the
+@@ -1034,7 +1034,15 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 
+ 	uvf_cal_point_t cal;
+-	bool calibrated = uvf_cal_at(hz, &cal) && cal.valid;
++	bool extended = board_manual_fm_tx_only(hz);
++	bool calibrated = uvf_cal_at(extended ? 174000000u : hz, &cal) && cal.valid;
++	if (extended) {
++		// The VHF path has no power calibration in the AT1846S middle band.
++		if (!calibrated || r.mode != RADIO_MODE_FM)
++			return false;
++		power = 0;
++		bw = RADIO_BW_12K5;
++	}
+ 	uint32_t drive = calibrated ? power_to_dac(&cal, power, uhf) : UVF_DAC_UNCALIBRATED;
+-	if (drive_override != 0u) {
++	if (!extended && drive_override != 0u) {
+ 		drive = drive_override;
+ 	}
+@@ -1084,4 +1092,5 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 		.mic_gain = FM_MIC_GAIN,
+ 	};
++	uint32_t errors = r.bus_errors;
+ 	count(hrc6000_set_mode_fm_tx(&r.modem, &fm));
+ 
+@@ -1091,4 +1100,8 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
+ 	count(at1846s_set_freq(&r.rf, (uint32_t)((int32_t)hz + offset), hz));
+ 	count(at1846s_set_state(&r.rf, AT1846S_STATE_FM_TX));
++	if (extended && errors != r.bus_errors) {
++		count(at1846s_set_state(&r.rf, AT1846S_STATE_IDLE));
++		return false;
++	}
+ 
+ 	apc_set(drive);
+diff --git a/tests/host/radioListenBandsTest.c b/tests/host/radioListenBandsTest.c
+index 1877c24..9912cb3 100644
+--- a/tests/host/radioListenBandsTest.c
++++ b/tests/host/radioListenBandsTest.c
+@@ -184,5 +184,5 @@ static const band_t bands[] = {
+ 	{ 88000001, 108000000, false },
+ 	{ 66000000, 88000000, false },
+-	{ 220000000, 230000000, true },
++	{ 200000000, 260000000, true },
+ 	{ 240000000, 270000000, false },
+ 	{ 174000000, 400000000, false },
+@@ -1173,8 +1173,8 @@ static void test_satcom_memory(void)
+ 	CHECK(sm.view.channel_number == 4 && hw.rx_hz == 255550000);
+ 	CHECK(board_in_band(240000000, false) && board_in_band(270000000, false));
+-	CHECK(!board_in_band(239999990, false) && !board_in_band(270000010, false));
+-	CHECK(!board_in_band(255550000, true));
++	CHECK(board_in_band(239999990, false) && !board_in_band(270000010, false));
++	CHECK(board_in_band(255550000, true));
+ 	board_rx_ext_set(true);
+-	CHECK(board_in_band(270000010, false) && !board_in_band(255550000, true));
++	CHECK(board_in_band(270000010, false) && board_in_band(255550000, true));
+ }
+ 
+@@ -1182,7 +1182,10 @@ static void test_bench_tx_band(void)
+ {
+ 	start();
+-	CHECK(!board_in_band(219999999, true) && board_in_band(220000000, true));
+-	CHECK(board_in_band(230000000, true) && !board_in_band(230000001, true));
+-	CHECK(!radio_sm_hotspot_freq_ok(227500000, 227500000));
++	CHECK(!board_in_band(199999999, true) && board_in_band(200000000, true));
++	CHECK(board_in_band(260000000, true) && !board_in_band(260000001, true));
++	for (uint32_t hz = 200000000u; hz <= 260000000u; hz += 12500u) {
++		CHECK(board_in_band(hz, false) && board_in_band(hz, true));
++		CHECK(board_manual_fm_tx_only(hz) && !radio_sm_hotspot_freq_ok(hz, hz));
++	}
+ 
+ 	req(RREQ_VFO_SET, 227500000);
+@@ -1201,21 +1204,21 @@ static void test_bench_tx_band(void)
+ 
+ 	req(RREQ_MODE, RADIO_MODE_FM);
+-	req(RREQ_VFO_SET, 220000000);
++	req(RREQ_VFO_SET, 200000000);
+ 	run(100);
+-	CHECK(hw.rx_hz == 220000000);
++	CHECK(hw.rx_hz == 200000000);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX && hw.tx_calls == 2 && hw.tx_hz == 220000000);
++	CHECK(sm.view.state == RS_TX && hw.tx_calls == 2 && hw.tx_hz == 200000000);
+ 	ptt(false);
+ 
+-	chans[3].rx_hz = chans[3].tx_hz = 230000000;
++	chans[3].rx_hz = chans[3].tx_hz = 260000000;
+ 	req(RREQ_ZONE_POS, 2);
+ 	run(100);
+ 	ptt(true);
+-	CHECK(sm.view.state == RS_TX && hw.tx_calls == 3 && hw.tx_hz == 230000000);
++	CHECK(sm.view.state == RS_TX && hw.tx_calls == 3 && hw.tx_hz == 260000000);
+ 	ptt(false);
+ 
+-	req(RREQ_VFO_SET, 230012500);
++	req(RREQ_VFO_SET, 260012500);
+ 	run(100);
+-	CHECK(hw.rx_hz == 230012500);
++	CHECK(hw.rx_hz == 260012500);
+ 	ptt(true);
+ 	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_BAND && hw.tx_calls == 3);
