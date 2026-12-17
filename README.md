@@ -86,7 +86,8 @@ El AT1846S no admite la parte del intervalo solicitado por encima de 260 MHz has
 El equipo envía la orden de conectar o desconectar una vez. Acepta el acuse del nodo o un informe
 de estado que confirme la sala solicitada o la desconexión. Si a los seis segundos de terminar la transmisión
 falta la confirmación y el equipo sigue libre en la misma frecuencia, envía una sola consulta **Buscar nodo**.
-**Sin respuesta** significa que el equipo no pudo confirmar el resultado. El nodo puede haber aplicado la orden.
+**Sin confirmar** significa que el nodo pudo aplicar la orden, pero el equipo no recibió una confirmación válida.
+**Sin respuesta** queda reservado para una consulta manual sin respuesta válida.
 
 ### Frequency Scan y Morse de serie
 
