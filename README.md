@@ -168,6 +168,8 @@ Open **Tools → Frequency Scan** while AUTO is receiving a control channel, the
 
 ### P25 display and receive diagnostics
 
+On a P25 trunked channel, long-press **9** during a group call to hold that talkgroup. **HOLD TG** stays visible between calls. Long-press **9** again to release it. Changing channels clears the receive hold. It does not change the PTT destination.
+
 Both power profiles now show the control frequency and site NAC on a P25 trunked channel.
 The voice frequency appears during a grant. On a narrow screen it temporarily replaces the
 control frequency. A search shows `NAC ---` until the site is confirmed.
